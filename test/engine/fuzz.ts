@@ -49,12 +49,19 @@ export type FuzzEvent =
   | { frame: number; kind: "confirm"; iid: number }
   | { frame: number; kind: "target"; targets: number[] };
 
+export type ApiStep =
+  | { kind: "press"; key: Game.Key | "dasLeft" | "dasRight" }
+  | { kind: "tick" }
+  | { kind: "garbage"; amount: number; size: number; frame: number };
+
 export interface FuzzCase {
   seed: number;
   config: EngineInitializeParams;
   events: FuzzEvent[];
   frames: number;
   snapshotAt: number;
+  /** when present the engine is driven through its public methods instead */
+  api?: ApiStep[];
 }
 
 const kickTables: KickTable[] = [
@@ -100,6 +107,7 @@ export const randomConfig = (r: Rand): EngineInitializeParams => {
   const b2bCharging = league || chance(r, 0.5);
   // garbage before 2025-05-06 goes through LegacyGarbageQueue
   const legacy = chance(r, 0.15);
+  const practice = !league && chance(r, 0.2);
 
   return {
     board: { width, height, buffer: 20 },
@@ -185,8 +193,8 @@ export const randomConfig = (r: Rand): EngineInitializeParams => {
         hardDrop: true,
         spin180: !chance(r, 0.1),
         hold: !chance(r, 0.1),
-        retry: false,
-        undo: false
+        retry: practice,
+        undo: practice
       },
       infiniteHold: !league && chance(r, 0.1),
       movement: {
@@ -195,7 +203,7 @@ export const randomConfig = (r: Rand): EngineInitializeParams => {
         lockTime: league ? 30 : pick(r, [10, 30, 60]),
         may20G: true
       },
-      stride: false,
+      stride: practice && chance(r, 0.5),
       date: legacy
         ? new Date("2025-03-01T00:00:00Z")
         : new Date("2026-01-01T00:00:00Z")
@@ -364,6 +372,12 @@ export const generateCase = (seed: number, frames: number): FuzzCase => {
   };
 
   const planPiece = () => {
+    if (config.misc.allowed.undo && chance(r, 0.15))
+      plan.push({
+        key: pick(r, ["undo", "undo", "redo", "retry"] as const),
+        delay: int(r, 0, 3),
+        hold: int(r, 0, 20)
+      });
     if (chance(r, 0.08))
       plan.push({ key: "hold", delay: int(r, 0, 3), hold: int(r, 0, 3) });
 
@@ -568,7 +582,8 @@ class Auditor {
 
   constructor(
     readonly engine: Engine,
-    readonly config: EngineInitializeParams
+    readonly config: EngineInitializeParams,
+    readonly direct = false
   ) {
     this.ref = new Queue({ ...config.queue, minLength: 0 });
     this.reference = this.ref.raw();
@@ -638,6 +653,9 @@ class Auditor {
     if (!e.toppedOut && !legal(f.absoluteBlocks, state))
       return `falling piece overlaps the board or leaves bounds`;
 
+    // undo, redo and retry rewrite stats and board, only structure is checked
+    if (this.config.misc.allowed.undo) return null;
+
     const locks = this.locks.splice(0);
     // a piece that spawns into the stack is game over, later locks may overlap
     if (locks.some((res) => res.topout)) {
@@ -679,6 +697,7 @@ class Auditor {
     if (e.stats.b2b < -1 || e.stats.combo < -1)
       return `b2b ${e.stats.b2b} or combo ${e.stats.combo} below -1`;
     if (
+      !this.direct &&
       !this.config.garbage.cap.absolute &&
       this.received !== e.garbageQueue.size + this.tanked + this.cancelled
     )
@@ -718,10 +737,45 @@ export interface RunResult {
  * and that an engine restored from a snapshot taken at `snapshotAt` (both a
  * fresh engine and the original rewound) behaves identically afterwards.
  */
+const driver = (c: FuzzCase) => {
+  if (!c.api) {
+    const frames = toFrames(c.events, c.frames);
+    return {
+      length: frames.length,
+      apply: (engine: Engine, i: number) => void engine.tick(frames[i])
+    };
+  }
+  const steps = c.api;
+  return {
+    length: steps.length,
+    apply: (engine: Engine, i: number) => {
+      const step = steps[i];
+      switch (step.kind) {
+        case "press":
+          engine.press(step.key);
+          break;
+        case "tick":
+          engine.tick([]);
+          break;
+        case "garbage":
+          engine.receiveGarbage({
+            frame: step.frame,
+            amount: step.amount,
+            size: step.size,
+            cid: i,
+            gameid: OPPONENT,
+            confirmed: true
+          });
+          break;
+      }
+    }
+  };
+};
+
 export const runCase = (c: FuzzCase): RunResult => {
-  const frames = toFrames(c.events, c.frames);
+  const { length, apply } = driver(c);
   const engine = new Engine(c.config);
-  const audit = new Auditor(engine, c.config);
+  const audit = new Auditor(engine, c.config, !!c.api);
   const trace: string[] = [];
   let snap: ReturnType<Engine["snapshot"]> | null = null;
   let snapJSON = "";
@@ -733,14 +787,14 @@ export const runCase = (c: FuzzCase): RunResult => {
 
   let last = 0;
   try {
-    for (let i = 0; i < frames.length; i++) {
+    for (let i = 0; i < length; i++) {
       last = i;
       if (i === c.snapshotAt) {
         snap = engine.snapshot();
         snapJSON = JSON.stringify(snap);
       }
       const cap = engine.dynamic.garbageCap.get();
-      engine.tick(frames[i]);
+      apply(engine, i);
       trace.push(signature(engine));
       const err = audit.check(cap);
       if (err) return fail(`invariant: ${err}`, i);
@@ -754,7 +808,7 @@ export const runCase = (c: FuzzCase): RunResult => {
   const replay = new Engine(c.config);
   try {
     for (let i = 0; i < end; i++) {
-      replay.tick(frames[i]);
+      apply(replay, i);
       if (signature(replay) !== trace[i])
         return fail(`determinism: second run diverged`, i);
     }
@@ -774,7 +828,7 @@ export const runCase = (c: FuzzCase): RunResult => {
   try {
     restored.fromSnapshot(snap);
     for (let i = c.snapshotAt; i < end; i++) {
-      restored.tick(frames[i]);
+      apply(restored, i);
       if (signature(restored) !== trace[i])
         return fail(
           `snapshot: fresh engine restored from snapshot diverged`,
@@ -794,7 +848,7 @@ export const runCase = (c: FuzzCase): RunResult => {
   try {
     engine.fromSnapshot(snap);
     for (let i = c.snapshotAt; i < end; i++) {
-      engine.tick(frames[i]);
+      apply(engine, i);
       if (signature(engine) !== trace[i])
         return fail(`snapshot: rewound engine diverged`, i);
     }
@@ -803,6 +857,53 @@ export const runCase = (c: FuzzCase): RunResult => {
   }
 
   return { failure: null, frame: end };
+};
+
+/**
+ * Drives the engine the way bots do: direct method calls between ticks, with
+ * garbage pushed straight into the queue.
+ */
+export const generateApiCase = (seed: number, steps: number): FuzzCase => {
+  const r = mulberry32(seed);
+  const config = randomConfig(r);
+  const keys = [
+    "moveLeft",
+    "moveRight",
+    "dasLeft",
+    "dasRight",
+    "rotateCW",
+    "rotateCCW",
+    "rotate180",
+    "softDrop",
+    "hold",
+    "hardDrop",
+    "hardDrop",
+    ...(config.misc.allowed.undo ? (["undo", "redo"] as const) : [])
+  ] as const;
+  const api: ApiStep[] = [];
+  let frame = 0;
+  for (let i = 0; i < steps; i++) {
+    const roll = r();
+    if (roll < 0.3) {
+      api.push({ kind: "tick" });
+      frame++;
+    } else if (roll < 0.33)
+      api.push({
+        kind: "garbage",
+        amount: pick(r, [1, 2, 4, 8]),
+        size: config.garbage.garbage.holeSize,
+        frame: frame - int(r, 0, 40)
+      });
+    else api.push({ kind: "press", key: pick(r, keys) });
+  }
+  return {
+    seed,
+    config,
+    events: [],
+    frames: 0,
+    snapshotAt: int(r, 0, steps - 1),
+    api
+  };
 };
 
 const kindOf = (failure: string) => failure.split(":")[0];
@@ -824,22 +925,34 @@ export const shrink = (c: FuzzCase, budget = 3000): FuzzCase => {
 
   let best = c;
   const firstFailure = runCase(c).frame;
-  const trimmed = {
-    ...best,
-    frames: firstFailure + 1,
-    events: best.events.filter((e) => e.frame <= firstFailure)
-  };
+  const trimmed = c.api
+    ? { ...best, api: c.api.slice(0, firstFailure + 1) }
+    : {
+        ...best,
+        frames: firstFailure + 1,
+        events: best.events.filter((e) => e.frame <= firstFailure)
+      };
   if (fails(trimmed)) best = trimmed;
 
-  let chunk = Math.max(1, Math.floor(best.events.length / 2));
+  const items = (x: FuzzCase): unknown[] => x.api ?? x.events;
+  const withItems = (x: FuzzCase, list: unknown[]): FuzzCase =>
+    x.api
+      ? {
+          ...x,
+          api: list as ApiStep[],
+          snapshotAt: Math.min(x.snapshotAt, Math.max(0, list.length - 1))
+        }
+      : { ...x, events: list as FuzzEvent[] };
+
+  let chunk = Math.max(1, Math.floor(items(best).length / 2));
   while (chunk >= 1 && runs < budget) {
     let removed = false;
-    for (let i = 0; i < best.events.length && runs < budget; ) {
-      const events = [
-        ...best.events.slice(0, i),
-        ...best.events.slice(i + chunk)
-      ];
-      const candidate = { ...best, events };
+    for (let i = 0; i < items(best).length && runs < budget; ) {
+      const list = items(best);
+      const candidate = withItems(best, [
+        ...list.slice(0, i),
+        ...list.slice(i + chunk)
+      ]);
       if (fails(candidate)) {
         best = candidate;
         removed = true;
@@ -849,7 +962,7 @@ export const shrink = (c: FuzzCase, budget = 3000): FuzzCase => {
   }
 
   const res = runCase(best);
-  if (res.failure) {
+  if (res.failure && !best.api) {
     const end = Math.min(best.frames, res.frame + 1);
     const candidate = {
       ...best,
@@ -868,7 +981,7 @@ export const describe = (c: FuzzCase) =>
       frames: c.frames,
       snapshotAt: c.snapshotAt,
       config: c.config,
-      events: c.events
+      ...(c.api ? { api: c.api } : { events: c.events })
     },
     null,
     1
