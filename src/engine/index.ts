@@ -352,6 +352,7 @@ export class Engine {
     };
 
     this.#flushRes();
+    this.resCache.lastLock = 0;
 
     if (this.#undoHook) this.#undoHook.destroy();
     this.#undoHook = new Hook(this.events);
@@ -364,6 +365,8 @@ export class Engine {
       this.#undoHook.on("falling.new", this.undoPieceSpawnHandler.bind(this));
     }
 
+    // @ts-expect-error a reset must not carry irs, ihs or safelock from the last game
+    this.falling = undefined;
     this.nextPiece();
 
     this.bindAll();
