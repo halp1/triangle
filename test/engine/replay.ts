@@ -27,8 +27,8 @@ const convert = (
   date: Date = new Date()
 ): EngineInitializeParams => ({
   board: {
-    width: round.replay.options.boardheight ?? 10,
-    height: round.replay.options.boardwidth ?? 20,
+    width: round.replay.options.boardwidth ?? 10,
+    height: round.replay.options.boardheight ?? 20,
     buffer: 20
   },
   kickTable: round.replay.options.kickset ?? "SRS+",
