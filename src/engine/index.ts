@@ -1600,10 +1600,12 @@ export class Engine {
 
     if (res.garbage.length > 0) {
       if (this.multiplayer) {
-        for (let i = 0; i < this.multiplayer.targets.length; i++) {
-          const target = this.multiplayer.targets[i];
-          for (let j = 0; j < res.garbage.length; j++) {
-            this.igeHandler.send({ amount: res.garbage[j], playerID: target });
+        for (let i = 0; i < res.garbage.length; i++) {
+          for (let j = 0; j < this.multiplayer.targets.length; j++) {
+            this.igeHandler.send({
+              amount: res.garbage[i],
+              playerID: this.multiplayer.targets[j]
+            });
           }
         }
       }
@@ -1961,6 +1963,12 @@ export class Engine {
             }
           } else if (frame.data.type === "target" && this.multiplayer) {
             this.multiplayer.targets = frame.data.data.targets;
+          } else if (frame.data.type === "kev" && this.multiplayer) {
+            this.multiplayer.targets = this.multiplayer.targets.filter(
+              (target) =>
+                target !==
+                (frame.data.data as Game.IGEs.KEV["data"]).victim.gameid
+            );
           }
           break;
       }
