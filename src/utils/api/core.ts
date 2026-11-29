@@ -6,11 +6,33 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
+const cleanup = async () => {
+  const root = path.join(os.homedir(), ".trianglejs", "errors");
+  try {
+    const files = await fs.readdir(root);
+
+    for (const file of files) {
+      if (
+        /^\d+\.html$/.test(file) &&
+        Date.now() - new Date(parseInt(file.split(".")[0])).getTime() >
+          1000 * 60 * 60 * 24 * 7
+      ) {
+        await fs
+          .rm(path.join(root, file), { recursive: true, force: true })
+          .catch(() => null);
+      }
+    }
+  } catch {
+    /* empty */
+  }
+};
 export type Res<T = any> =
   | { success: false; error: { msg: string; [key: string]: any } }
   | ({ success: true } & T);
 
 export const core = (defaults: APIDefaults) => {
+  cleanup().catch(() => null);
+
   return {
     get: async <T = any>({
       token,
@@ -23,6 +45,7 @@ export const core = (defaults: APIDefaults) => {
       headers?: Record<string, string>;
       json?: boolean;
     }): Promise<Res<T>> => {
+      await cleanup();
       let res: Response;
       try {
         res = await fetch(
@@ -114,6 +137,7 @@ export const core = (defaults: APIDefaults) => {
       headers?: Record<string, string>;
       json?: boolean;
     }): Promise<Res<T>> => {
+      await cleanup();
       let res: Response;
       try {
         res = await fetch(
