@@ -234,7 +234,7 @@ export class Board {
 
     this.state.splice(0, 0, ...rows);
 
-    this.state.splice(this.fullHeight - amount - 1, amount);
+    this.state.splice(this.fullHeight, amount);
   }
 
   reset() {
