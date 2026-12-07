@@ -66,3 +66,85 @@ test("a tick that undoes reports no locks and keeps the restored piece time", ()
   expect(res.lastLock).toBe(3);
   expect(engine.stats.pieces).toBe(1);
 });
+
+test("undo drops garbage that had not landed when the piece spawned", () => {
+  const { config } = generateCase(1, 0);
+  config.misc.allowed.undo = true;
+  config.gravity = { value: 0, increase: 0, marginTime: 0 };
+  config.garbage.garbage.speed = 20;
+  config.garbage.cap = { ...config.garbage.cap, value: 1, increase: 0 };
+  const engine = new Engine(config);
+
+  const garbage = (iid: number, amt: number) =>
+    ({
+      frame: engine.frame,
+      type: "ige",
+      data: {
+        id: iid,
+        frame: engine.frame,
+        type: "interaction",
+        data: {
+          type: "garbage",
+          frame: engine.frame,
+          gameid: 2,
+          iid,
+          cid: iid,
+          ackiid: 0,
+          amt,
+          x: 0,
+          y: 0,
+          size: 1
+        }
+      }
+    }) as Game.Replay.Frame;
+  const confirm = (iid: number) =>
+    ({
+      frame: engine.frame,
+      type: "ige",
+      data: {
+        id: iid,
+        frame: engine.frame,
+        type: "interaction_confirm",
+        data: {
+          type: "garbage",
+          frame: engine.frame,
+          gameid: 2,
+          iid,
+          cid: iid,
+          ackiid: 0,
+          amt: 0,
+          x: 0,
+          y: 0,
+          size: 1
+        }
+      }
+    }) as Game.Replay.Frame;
+  const hardDrop = () =>
+    [
+      {
+        frame: engine.frame,
+        type: "keydown",
+        data: { key: "hardDrop", subframe: 0 }
+      },
+      {
+        frame: engine.frame,
+        type: "keyup",
+        data: { key: "hardDrop", subframe: 0.1 }
+      }
+    ] as Game.Replay.Frame[];
+
+  engine.tick([garbage(1, 4), confirm(1)]);
+  for (let i = 0; i < 30; i++) engine.tick([]);
+  engine.tick([garbage(2, 3)]);
+  engine.tick([confirm(2)]);
+  // tanks one row of garbage 1, garbage 2 is still travelling
+  engine.tick(hardDrop());
+  expect(engine.garbageQueue.size).toBe(6);
+  for (let i = 0; i < 30; i++) engine.tick([]);
+  engine.tick(hardDrop());
+
+  engine.undo();
+  expect(engine.garbageQueue.queue.map((g) => [g.cid, g.amount])).toEqual([
+    [1, 3]
+  ]);
+});
