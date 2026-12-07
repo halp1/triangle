@@ -30,8 +30,8 @@ export namespace tetrio {
       date: Date = new Date()
     ): EngineInitializeParams => ({
       board: {
-        width: round.replay.options.boardheight ?? 10,
-        height: round.replay.options.boardwidth ?? 20,
+        width: round.replay.options.boardwidth ?? 10,
+        height: round.replay.options.boardheight ?? 20,
         buffer: 20 // there's always a buffer of 20, don't pull from options
       },
       kickTable: round.replay.options.kickset ?? "SRS+",
