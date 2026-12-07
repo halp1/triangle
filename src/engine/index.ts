@@ -1187,9 +1187,6 @@ export class Engine {
 
     this.fromSnapshot(this.practice.lastPiece);
 
-    // TODO: something about garbagequeue filter active
-    // (t.impendingdamage = t.impendingdamage.filter((e) => e.active))
-
     this.practice.retry = false;
     this.practice.retryIter = 0;
   }
@@ -1203,9 +1200,6 @@ export class Engine {
     this.practice.lastPiece = this.practice.redo.pop()!;
 
     this.fromSnapshot(this.practice.lastPiece);
-
-    // TODO: something about garbagequeue filter active
-    // (t.impendingdamage = t.impendingdamage.filter((e) => e.active))
 
     this.practice.retry = false;
     this.practice.retryIter = 0;
@@ -1651,7 +1645,15 @@ export class Engine {
     this.#locking = false;
     if (this.#undoSnapshotPending) {
       this.#undoSnapshotPending = false;
-      this.practice.lastPiece = this.snapshot({ isUndoRedo: true });
+      const snapshot = this.snapshot({ isUndoRedo: true });
+      // tetrio keeps only impendingdamage that is active when it undoes,
+      // garbage still travelling is lost for good
+      const landed = hard ? this.frame : this.frame - 1;
+      const speed = this.garbageQueue.options.garbage.speed;
+      snapshot.garbage.queue = snapshot.garbage.queue.filter(
+        (g) => g.frame + speed <= landed
+      );
+      this.practice.lastPiece = snapshot;
     }
 
     this.events.emit("falling.lock", deepCopy(res));
