@@ -97,7 +97,15 @@ const spinBonuses: Game.SpinBonuses[] = [
   "none"
 ];
 
-export const randomConfig = (r: Rand): EngineInitializeParams => {
+export interface CaseOptions {
+  /** practice rules with frequent undo, redo, retry, hold and garbage */
+  undo?: boolean;
+}
+
+export const randomConfig = (
+  r: Rand,
+  opts: CaseOptions = {}
+): EngineInitializeParams => {
   // most cases use the TETRA LEAGUE ruleset that the replay suite covers
   const league = chance(r, 0.4);
   const seed = int(r, 1, 2147483646);
@@ -107,7 +115,7 @@ export const randomConfig = (r: Rand): EngineInitializeParams => {
   const b2bCharging = league || chance(r, 0.5);
   // garbage before 2025-05-06 goes through LegacyGarbageQueue
   const legacy = chance(r, 0.15);
-  const practice = !league && chance(r, 0.2);
+  const practice = opts.undo || (!league && chance(r, 0.2));
 
   return {
     board: { width, height, buffer: 20 },
@@ -342,9 +350,13 @@ type PlannedPress =
  * low columns makes line clears and spins far more common than blind input),
  * recording every input so the run can be replayed offline.
  */
-export const generateCase = (seed: number, frames: number): FuzzCase => {
+export const generateCase = (
+  seed: number,
+  frames: number,
+  opts: CaseOptions = {}
+): FuzzCase => {
   const r = mulberry32(seed);
-  const config = randomConfig(r);
+  const config = randomConfig(r, opts);
   const engine = new Engine(config);
   const events: FuzzEvent[] = [];
   const frameData = Array.from(
@@ -372,13 +384,16 @@ export const generateCase = (seed: number, frames: number): FuzzCase => {
   };
 
   const planPiece = () => {
-    if (config.misc.allowed.undo && chance(r, 0.15))
-      plan.push({
-        key: pick(r, ["undo", "undo", "redo", "retry"] as const),
-        delay: int(r, 0, 3),
-        hold: int(r, 0, 20)
-      });
-    if (chance(r, 0.08))
+    if (config.misc.allowed.undo && chance(r, opts.undo ? 0.3 : 0.15)) {
+      const burst = opts.undo ? int(r, 1, 4) : 1;
+      for (let i = 0; i < burst; i++)
+        plan.push({
+          key: pick(r, ["undo", "undo", "redo", "retry"] as const),
+          delay: int(r, 0, 3),
+          hold: int(r, 0, 20)
+        });
+    }
+    if (chance(r, opts.undo ? 0.25 : 0.08))
       plan.push({ key: "hold", delay: int(r, 0, 3), hold: int(r, 0, 3) });
 
     const target = chance(r, 0.85)
@@ -424,7 +439,10 @@ export const generateCase = (seed: number, frames: number): FuzzCase => {
     });
   };
 
-  const garbageRate = pick(r, [0, 0.003, 0.006, 0.012]);
+  const garbageRate = pick(
+    r,
+    opts.undo ? [0.006, 0.012, 0.02, 0.03] : [0, 0.003, 0.006, 0.012]
+  );
 
   add({ frame: 0, kind: "target", targets: chance(r, 0.9) ? [OPPONENT] : [] });
 
@@ -565,6 +583,104 @@ const countCells = (engine: Engine) => {
   return n;
 };
 
+/** State that undo and redo must bring back, apart from pending garbage */
+const pieceState = (engine: Engine) => ({
+  exact: JSON.stringify({
+    board: engine.board.state,
+    falling: engine.falling.snapshot(),
+    held: engine.held,
+    holdLocked: engine.holdLocked,
+    queue: engine.queue.raw(),
+    stats: engine.stats,
+    spike: engine.spike,
+    lastSpin: engine.lastSpin,
+    lastWasClear: engine.lastWasClear,
+    state: engine.state,
+    glock: engine.glock,
+    ige: engine.igeHandler.snapshot()
+  }),
+  garbage: engine.garbageQueue.snapshot().queue.map((g) => JSON.stringify(g))
+});
+type PieceState = ReturnType<typeof pieceState>;
+
+/**
+ * Mirrors the undo and redo stacks: every lock and retry saves the state the
+ * player was in, and undo or redo must return to exactly that state. Pending
+ * garbage may only shrink, and only by entries that were still in flight.
+ */
+class UndoModel {
+  undo: PieceState[] = [];
+  redo: PieceState[] = [];
+  current: PieceState;
+  error: string | null = null;
+
+  constructor(readonly engine: Engine) {
+    this.current = pieceState(engine);
+    engine.events.on("falling.lock", () => this.#save(pieceState(engine)));
+
+    const { undo, redo, retry } = engine;
+    engine.undo = () => {
+      const before = pieceState(engine).exact;
+      const res = undo();
+      this.#travel(this.undo, this.redo, "undo", before);
+      return res;
+    };
+    engine.redo = () => {
+      const before = pieceState(engine).exact;
+      const res = redo();
+      this.#travel(this.redo, this.undo, "redo", before);
+      return res;
+    };
+    engine.retry = () => {
+      retry();
+      this.#save(pieceState(engine));
+      if (engine.stats.pieces !== 0 || countCells(engine) !== 0)
+        this.error ??= `retry left ${engine.stats.pieces} pieces and ${countCells(engine)} cells`;
+    };
+  }
+
+  #save(next: PieceState) {
+    this.undo.push(this.current);
+    if (this.undo.length > 100) this.undo.shift();
+    this.redo.length = 0;
+    this.current = next;
+  }
+
+  #travel(from: PieceState[], to: PieceState[], kind: string, before: string) {
+    const now = pieceState(this.engine);
+    const target = from.pop();
+    if (!target) {
+      if (now.exact !== before)
+        this.error ??= `${kind} with an empty stack changed the game`;
+      return;
+    }
+    to.push(this.current);
+    this.current = target;
+
+    if (now.exact !== target.exact) {
+      const a = JSON.parse(now.exact);
+      const b = JSON.parse(target.exact);
+      const diff = Object.keys(b).filter(
+        (k) => JSON.stringify(a[k]) !== JSON.stringify(b[k])
+      );
+      this.error ??= `${kind} restored a different ${diff.join(", ")}`;
+      return;
+    }
+
+    let i = 0;
+    for (const g of now.garbage) {
+      while (i < target.garbage.length && target.garbage[i] !== g) i++;
+      if (i === target.garbage.length) {
+        this.error ??= `${kind} restored garbage ${g} that was not pending`;
+        return;
+      }
+      i++;
+    }
+    // the restored snapshot keeps the queue it had, so later garbage is gone
+    target.garbage = now.garbage;
+  }
+}
+
 /** Tracks event-derived totals and checks them against engine state. */
 class Auditor {
   locks: LockRes[] = [];
@@ -579,12 +695,14 @@ class Auditor {
   reference: Mino[];
   cells: number;
   error: string | null = null;
+  undoModel: UndoModel | null;
 
   constructor(
     readonly engine: Engine,
     readonly config: EngineInitializeParams,
     readonly direct = false
   ) {
+    this.undoModel = config.misc.allowed.undo ? new UndoModel(engine) : null;
     this.ref = new Queue({ ...config.queue, minLength: 0 });
     this.reference = this.ref.raw();
     this.grow(64);
@@ -653,8 +771,7 @@ class Auditor {
     if (!e.toppedOut && !legal(f.absoluteBlocks, state))
       return `falling piece overlaps the board or leaves bounds`;
 
-    // undo, redo and retry rewrite stats and board, only structure is checked
-    if (this.config.misc.allowed.undo) return null;
+    if (this.undoModel) return this.undoModel.error;
 
     const locks = this.locks.splice(0);
     // a piece that spawns into the stack is game over, later locks may overlap
@@ -863,9 +980,13 @@ export const runCase = (c: FuzzCase): RunResult => {
  * Drives the engine the way bots do: direct method calls between ticks, with
  * garbage pushed straight into the queue.
  */
-export const generateApiCase = (seed: number, steps: number): FuzzCase => {
+export const generateApiCase = (
+  seed: number,
+  steps: number,
+  opts: CaseOptions = {}
+): FuzzCase => {
   const r = mulberry32(seed);
-  const config = randomConfig(r);
+  const config = randomConfig(r, opts);
   const keys = [
     "moveLeft",
     "moveRight",
@@ -878,7 +999,8 @@ export const generateApiCase = (seed: number, steps: number): FuzzCase => {
     "hold",
     "hardDrop",
     "hardDrop",
-    ...(config.misc.allowed.undo ? (["undo", "redo"] as const) : [])
+    ...(config.misc.allowed.undo ? (["undo", "redo"] as const) : []),
+    ...(opts.undo ? (["undo", "redo", "hold"] as const) : [])
   ] as const;
   const api: ApiStep[] = [];
   let frame = 0;
@@ -887,7 +1009,7 @@ export const generateApiCase = (seed: number, steps: number): FuzzCase => {
     if (roll < 0.3) {
       api.push({ kind: "tick" });
       frame++;
-    } else if (roll < 0.33)
+    } else if (roll < (opts.undo ? 0.4 : 0.33))
       api.push({
         kind: "garbage",
         amount: pick(r, [1, 2, 4, 8]),
