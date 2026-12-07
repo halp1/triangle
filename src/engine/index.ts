@@ -114,6 +114,8 @@ export class Engine {
   falling!: Tetromino;
   #kickTable!: KickTableName;
   #undoHook!: Hook<Events>;
+  #locking = false;
+  #undoSnapshotPending = false;
   board!: Board;
   lastSpin!: SpinType | null;
   lastWasClear!: boolean;
@@ -356,6 +358,8 @@ export class Engine {
 
     if (this.#undoHook) this.#undoHook.destroy();
     this.#undoHook = new Hook(this.events);
+    this.#locking = false;
+    this.#undoSnapshotPending = false;
 
     if (this.misc.allowed.undo) {
       this.#undoHook.on(
@@ -524,7 +528,10 @@ export class Engine {
     this.time = deepCopy(snapshot.time);
     this.igeHandler.fromSnapshot(snapshot.ige);
 
-    this.resCache = deepCopy(snapshot.resCache);
+    // undo and redo keep what this tick already reported
+    if (snapshot.__meta.isUndoRedo)
+      this.resCache.lastLock = snapshot.resCache.lastLock;
+    else this.resCache = deepCopy(snapshot.resCache);
 
     this.practice = {
       retry: snapshot.practice.retry,
@@ -1154,6 +1161,12 @@ export class Engine {
   undoPieceSpawnHandler({ isHold }: { isHold: boolean }) {
     if (isHold) return;
 
+    // tetrio spawns the next piece after the lock has updated stats
+    if (this.#locking) {
+      this.#undoSnapshotPending = true;
+      return;
+    }
+
     this.practice.lastPiece = this.snapshot({ isUndoRedo: true });
   }
 
@@ -1590,6 +1603,7 @@ export class Engine {
 
     this.events.emit("falling.lock.pre", undefined);
 
+    this.#locking = true;
     this.nextPiece();
 
     this.lastSpin = null;
@@ -1633,6 +1647,12 @@ export class Engine {
 
     this.stats.pieces++;
     this.stats.lines += lines;
+
+    this.#locking = false;
+    if (this.#undoSnapshotPending) {
+      this.#undoSnapshotPending = false;
+      this.practice.lastPiece = this.snapshot({ isUndoRedo: true });
+    }
 
     this.events.emit("falling.lock", deepCopy(res));
 
