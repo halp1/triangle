@@ -43,3 +43,15 @@ test(
   () => run((seed) => generateApiCase(seed, frames / 6)),
   { timeout }
 );
+
+test(
+  "Engine fuzz undo and redo with garbage and hold",
+  () => run((seed) => generateCase(seed, frames, { undo: true })),
+  { timeout }
+);
+
+test(
+  "Engine fuzz undo and redo through direct method calls",
+  () => run((seed) => generateApiCase(seed, frames / 6, { undo: true })),
+  { timeout }
+);
