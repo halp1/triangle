@@ -1,5 +1,6 @@
 import { Engine } from "../src/engine";
 import { Logger } from "../src/utils";
+import { pack } from "../src/utils/theorypack";
 
 import type { EngineInitializeParams } from "../src/engine";
 import type * as Types from "../src/types";
@@ -17,13 +18,15 @@ export namespace tetrio {
         .map((round) => ({
           ...round.find((r) => r.id === uid)!,
           opponents: round
-            .map((item) => item.replay.options.gameid)
+            .map((item) => (item.active ? item.replay.options.gameid : null))
             .filter(
-              (item) =>
+              (item): item is number =>
+                item !== null &&
                 item !== round.find((r) => r.id === uid)!.replay.options.gameid
             )
         }))
-        .filter(Boolean);
+        .filter(Boolean)
+        .filter((round) => round.active && round.opponents.length > 0);
 
     export const convert = (
       round: ReturnType<typeof findRounds>[number],
@@ -100,7 +103,7 @@ export namespace tetrio {
         chaining: !round.replay.options.b2bcharging ? true : false,
         charging: round.replay.options.b2bcharging
           ? {
-              at: 4,
+              at: round.replay.options.b2bcharge_at ?? 4,
               base: round.replay.options.b2bcharge_base ?? 3
             }
           : false
@@ -201,12 +204,13 @@ export namespace tester {
     });
 
     const length = Math.min(files.length, 100);
-    console.time("Run through 100 files");
+    let engineMs = 0;
+    let frameCount = 0;
 
     for (let i = 0; i < length; i++) {
       const raw = {
         id: files[i].split("/").at(-1)?.split(".").at(0) ?? "<unknown>",
-        replay: JSON.parse(await fs.readFile(files[i], "utf-8")) as {
+        replay: pack.unpack(await fs.readFile(files[i])) as {
           replay: Replay;
           user: { id: string };
         }
@@ -222,7 +226,11 @@ export namespace tester {
         }));
 
       for (const round of rounds) {
-        if (!runner.runThrough(round)) {
+        const start = performance.now();
+        const ok = runner.runThrough(round);
+        engineMs += performance.now() - start;
+        frameCount += round.frames.at(-1)?.frame ?? 0;
+        if (!ok) {
           throw new Error(
             `Failure at: https://tetr.io/#R:${round.id}@${round.index + 1}`
           );
@@ -235,7 +243,9 @@ export namespace tester {
       });
     }
 
-    console.timeEnd("Run through 100 files");
+    console.log(
+      `\n${length} files, ${frameCount} frames, ${engineMs.toFixed(0)}ms in the engine, ${Math.round(frameCount / (engineMs / 1000))} frames/s`
+    );
 
     return true;
   };
