@@ -1,6 +1,8 @@
 import { restoreSocialBaseline } from "./baseline";
 import { liveTest } from "./harness";
 
+import type { Social } from "../../src/types";
+
 import { expect } from "bun:test";
 
 liveTest(
@@ -65,28 +67,64 @@ liveTest(
   }
 );
 
-// TETR.IO does not repeat a friend notification when a pair refriends within minutes,
-// so this checks processing of the notifications the server already holds
-liveTest(
-  "loads and acknowledges stored friend notifications",
+// The server stores friend notifications only for a while and does not resend one when a pair
+// refriends within minutes, so this delivers a notification packet shaped like the real one
+liveTest.each([true, false])(
+  (auto) =>
+    `handles a friend notification with autoProcessNotifications ${auto}`,
   { freshB: 1 },
-  async (ctx) => {
-    const b = await ctx.fresh("b", {
-      social: { autoProcessNotifications: false }
-    });
-    const fromA = b.social.notifications.find(
-      (n) => n.type === "friend" && n.data.relationship.from._id === ctx.ids.a
-    );
-    expect(fromA).toBeDefined();
+  async (ctx, autoProcessNotifications) => {
+    const b = await ctx.fresh("b", { social: { autoProcessNotifications } });
+    const stranger = { _id: "0".repeat(24), username: ctx.nonce("ghost") };
+    const notification: Social.Notification = {
+      _id: ctx.nonce("n"),
+      seen: false,
+      stream: `notifications:${ctx.ids.b}`,
+      ts: new Date().toISOString(),
+      type: "friend",
+      data: {
+        ismutual: false,
+        relationship: {
+          _id: ctx.nonce("r"),
+          from: { ...stranger, avatar_revision: null },
+          to: {
+            _id: ctx.ids.b,
+            username: ctx.usernames.b,
+            avatar_revision: null
+          },
+          type: "friend",
+          unread: 0,
+          updated: new Date().toISOString()
+        }
+      }
+    };
 
+    const friended = ctx.collect(b, "client.friended");
     const acks = ctx.collect(
       b,
       "client.ribbon.send",
       (p) => p.command === "social.notification.ack"
     );
-    b.social.markNotificationsAsRead();
-    expect(b.social.notifications.every((n) => n.seen)).toBe(true);
-    expect(acks).toHaveLength(1);
+    b.ribbon.emitter.emit("social.notification", notification);
+
+    expect(b.social.notifications[0]._id).toBe(notification._id);
+    if (autoProcessNotifications) {
+      expect(friended).toEqual([
+        { id: stranger._id, name: stranger.username, avatar: null }
+      ]);
+      expect(b.social.get(stranger._id)?.username).toBe(stranger.username);
+      expect(b.social.notifications[0].seen).toBe(true);
+      expect(acks).toHaveLength(1);
+    } else {
+      expect(friended).toHaveLength(0);
+      expect(b.social.get(stranger._id)).toBeNull();
+      expect(b.social.notifications[0].seen).toBe(false);
+      expect(acks).toHaveLength(0);
+
+      b.social.markNotificationsAsRead();
+      expect(b.social.notifications.every((n) => n.seen)).toBe(true);
+      expect(acks).toHaveLength(1);
+    }
   }
 );
 
