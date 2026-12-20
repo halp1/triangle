@@ -61,7 +61,7 @@ export class Social {
   ) {
     this.#client = client;
     this.#hook = client.hook();
-    this.config = _.merge(Social.defaultConfig, config);
+    this.config = _.merge({}, Social.defaultConfig, config);
 
     this.#init();
     this.online = init.online;
