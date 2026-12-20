@@ -14,7 +14,7 @@ export namespace ChannelAPI {
     Array.from(
       { length },
       () =>
-        ["qwertyuiop[asdfghjklzxcvbnmQWERTYUIOPASDFGHJKLZXCVBNM1234567890"][
+        "qwertyuiopasdfghjklzxcvbnmQWERTYUIOPASDFGHJKLZXCVBNM1234567890"[
           Math.floor(Math.random() * (26 + 26 + 10))
         ]
     ).join("");
@@ -229,7 +229,7 @@ export namespace ChannelAPI {
           base.forEach((v, i) => (argData[v as any] = args[i] as string));
         } else {
           base.forEach((v) => {
-            if (!(v in args))
+            if (!(v in (args[0] as object)))
               throw new Error(
                 "Argument Error",
                 `Missing argument ${v.toString()} for ${route}`
@@ -1066,7 +1066,7 @@ export namespace ChannelAPI {
       Leaderboard.QueryParams,
       [Leaderboard.Request["leaderboard"]],
       "entries"
-    >("/records/:leaderboard", "entries");
+    >("records/:leaderboard", "entries");
     /** Alias of leaderboard */
     export const lb = leaderboard;
 
