@@ -46,7 +46,7 @@ liveTest("room, dm and replay endpoints", {}, async (ctx) => {
   const api = ctx.api("a");
 
   expect(await api.rooms.list()).toBeArray();
-  expect(await api.rooms.menu()).toBeArray();
+  expect((await api.rooms.menu()).roomcount).toBeNumber();
   expect(await api.social.dms(ctx.ids.b)).toBeArray();
   await expect(
     api.channel.replay("000000000000000000000000")

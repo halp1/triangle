@@ -1,5 +1,5 @@
 import { restoreSocialBaseline } from "./baseline";
-import { liveTest, sleep } from "./harness";
+import { liveTest } from "./harness";
 
 import { expect } from "bun:test";
 
@@ -42,54 +42,51 @@ liveTest(
 );
 
 liveTest(
-  "unfriends and refriends with notifications",
-  { a: 1, b: 1, freshB: 1, exclusive: true },
+  "unfriends and refriends",
+  { a: 1, b: 1, exclusive: true },
   async (ctx) => {
     const [a] = ctx.a;
-    const [b] = ctx.b;
     ctx.burn(a);
+    const friendedYou = async () =>
+      (await ctx.api("b").users.get({ id: ctx.ids.a })).friendedYou ?? false;
     try {
       expect(await a.social.unfriend(ctx.ids.b)).toBe(true);
       expect(a.social.friends.some((f) => f.id === ctx.ids.b)).toBe(false);
       expect(await a.social.unfriend(ctx.ids.b)).toBe(false);
-      expect(
-        (await ctx.api("b").users.get({ id: ctx.ids.a })).friendedYou
-      ).toBe(false);
+      expect(await friendedYou()).toBe(false);
 
-      const friended = ctx.waitFor(
-        b,
-        "client.friended",
-        (f) => f.id === ctx.ids.a
-      );
       expect(await a.social.friend(ctx.ids.b)).toBe(true);
-      expect((await friended).name).toBe(ctx.usernames.a);
+      expect(a.social.get(ctx.ids.b)?.username).toBe(ctx.usernames.b);
       expect(await a.social.friend(ctx.ids.b)).toBe(false);
-
-      ctx.burn(b);
-      await b.destroy();
-      await a.social.unfriend(ctx.ids.b);
-      await a.social.friend(ctx.ids.b);
-      const raw = await ctx.fresh("b", {
-        social: { autoProcessNotifications: false }
-      });
-      const unseen = raw.social.notifications.filter(
-        (n) => !n.seen && n.type === "friend"
-      );
-      expect(unseen.length).toBeGreaterThan(0);
-      raw.social.markNotificationsAsRead();
-      expect(raw.social.notifications.every((n) => n.seen)).toBe(true);
-      await sleep(1000);
-      await ctx.dispose(raw);
-
-      const after = await ctx.fresh("b", {
-        social: { autoProcessNotifications: false }
-      });
-      expect(
-        after.social.notifications.filter((n) => !n.seen && n.type === "friend")
-      ).toHaveLength(0);
+      expect(await friendedYou()).toBe(true);
     } finally {
       await restoreSocialBaseline(ctx.config, ctx.ids);
     }
+  }
+);
+
+// TETR.IO does not repeat a friend notification when a pair refriends within minutes,
+// so this checks processing of the notifications the server already holds
+liveTest(
+  "loads and acknowledges stored friend notifications",
+  { freshB: 1 },
+  async (ctx) => {
+    const b = await ctx.fresh("b", {
+      social: { autoProcessNotifications: false }
+    });
+    const fromA = b.social.notifications.find(
+      (n) => n.type === "friend" && n.data.relationship.from._id === ctx.ids.a
+    );
+    expect(fromA).toBeDefined();
+
+    const acks = ctx.collect(
+      b,
+      "client.ribbon.send",
+      (p) => p.command === "social.notification.ack"
+    );
+    b.social.markNotificationsAsRead();
+    expect(b.social.notifications.every((n) => n.seen)).toBe(true);
+    expect(acks).toHaveLength(1);
   }
 );
 

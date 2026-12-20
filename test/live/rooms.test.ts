@@ -151,27 +151,29 @@ liveTest("switches and moves brackets", { a: 1, b: 1 }, async (ctx) => {
   const bracketOf = (id: string) =>
     room.players.find((p) => p._id === id)?.bracket;
 
+  expect(bracketOf(ctx.ids.b)).toBe("spectator");
+
   const seen = ctx.waitFor(
     a,
     "room.update.bracket",
     (u) => u.uid === ctx.ids.b
   );
-  await b.room!.switch("spectator");
+  await b.room!.switch("player");
   await seen;
-  expect(bracketOf(ctx.ids.b)).toBe("spectator");
+  expect(bracketOf(ctx.ids.b)).toBe("player");
 
   const sends = ctx.collect(
     b,
     "client.ribbon.send",
     (p) => p.command === "room.bracket.switch"
   );
-  await b.room!.switch("spectator");
+  await b.room!.switch("player");
   expect(sends).toHaveLength(0);
 
-  await room.move(ctx.ids.b, "player");
-  expect(bracketOf(ctx.ids.b)).toBe("player");
-  await room.switch("spectator");
-  expect(bracketOf(ctx.ids.a)).toBe("spectator");
+  await room.move(ctx.ids.b, "spectator");
+  expect(bracketOf(ctx.ids.b)).toBe("spectator");
+  await room.switch("player");
+  expect(bracketOf(ctx.ids.a)).toBe("player");
 
   await expect(
     room.move("000000000000000000000000", "player")
@@ -218,9 +220,10 @@ liveTest(
     const invite = await first;
     expect(invite.sender).toBe(ctx.ids.a);
 
-    const second = ctx.waitFor(b, "social.invite", (i) => i.roomid === room.id);
-    await a.social.get(ctx.ids.b)!.invite();
-    await second;
+    // TETR.IO allows one invite per 30s, so the second one is rejected
+    await expect(a.social.get(ctx.ids.b)!.invite()).rejects.toContain(
+      "30 seconds"
+    );
 
     await b.rooms.join(invite.roomid);
     expect(b.room?.id).toBe(room.id);
