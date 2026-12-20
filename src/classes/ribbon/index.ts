@@ -1,4 +1,3 @@
-import { deepCopy } from "../../engine";
 import { API, type APITypes, docLink, EventEmitter } from "../../utils";
 
 import { amber } from "./amber/loader";
@@ -71,6 +70,9 @@ export class Ribbon {
   static #validateIncomingMessage: null | typeof validateIncomingMessage = null;
 
   #socket: WebSocket | null = null;
+  #connectionAttempt = 0;
+  #resuming = false;
+  #suspended = false;
 
   #token: string;
 
@@ -93,7 +95,7 @@ export class Ribbon {
 
   #pinger = {
     heartbeat: 0,
-    interval: setInterval(() => this.#ping(), 2500),
+    interval: undefined as NodeJS.Timeout | undefined,
     last: 0,
     time: 0
   };
@@ -226,7 +228,10 @@ export class Ribbon {
   }
 
   open() {
-    this.#connect();
+    if (this.#resuming) return;
+    this.#suspended = false;
+    this.#pinger.interval ??= setInterval(() => this.#ping(), 2500);
+    void this.#connect();
   }
 
   static async create({
@@ -325,11 +330,13 @@ export class Ribbon {
   }
 
   #processPacket(packet: Buffer | { command: string; data: any; id?: number }) {
-    if (!Buffer.isBuffer(packet)) return packet;
+    if (!(packet instanceof Uint8Array)) return packet;
 
     let command = "ribbon:unparsed";
     try {
-      const decoded = this.#decode(packet);
+      const decoded = this.#decode(
+        Buffer.isBuffer(packet) ? packet : Buffer.from(packet)
+      );
 
       command = decoded.command;
 
@@ -343,6 +350,7 @@ export class Ribbon {
   }
 
   async #connect() {
+    const attempt = ++this.#connectionAttempt;
     try {
       if (typeof WebSocket === "undefined" || !WebSocket) {
         throw new Error(
@@ -351,6 +359,7 @@ export class Ribbon {
       }
 
       const spool = await this.#api.server.spool(this.#options.spooling);
+      if (this.#suspended || attempt !== this.#connectionAttempt) return;
 
       this.#spool = {
         host: spool.host,
@@ -440,7 +449,9 @@ export class Ribbon {
         this.#reconnect();
       }
     } catch (e: any) {
-      this.emit("client.fail", e instanceof Error ? e : new Error(e));
+      if (!this.#suspended && attempt === this.#connectionAttempt) {
+        this.emit("client.fail", e instanceof Error ? e : new Error(e));
+      }
     }
   }
 
@@ -480,7 +491,7 @@ export class Ribbon {
 
   #__internal_reconnect() {
     this.#reconnectTimeout = null;
-    if (!this.#dead) {
+    if (!this.#dead && !this.#suspended) {
       this.#connect();
     }
   }
@@ -540,6 +551,7 @@ export class Ribbon {
   }
 
   #pipe(command: string, data?: Record<string, any>) {
+    if (this.#suspended) return;
     const packet = this.#encode(command, data);
 
     if (!Buffer.isBuffer(packet)) {
@@ -858,12 +870,13 @@ export class Ribbon {
     this.lastDisconnectReason = reason as any;
     this.emitter.emit("client.dead", this.lastDisconnectReason);
     if (this.#connected && this.#socket) {
-      this.#pipe("die");
+      if (!this.#resuming) this.#pipe("die");
       if (disconnect) this.#socket.close();
     }
 
     this.#flags |= Ribbon.FLAGS.DEAD;
     clearInterval(this.#pinger.interval);
+    this.#pinger.interval = undefined;
     if (this.#reconnectTimeout !== null) {
       clearTimeout(this.#reconnectTimeout);
       this.#reconnectTimeout = null;
@@ -1015,8 +1028,90 @@ export class Ribbon {
     return newRibbon;
   }
 
+  /**
+   * Drop the socket without ending the server session, so it can be picked up again with `resume()`.
+   * @throws {Error} if the ribbon is not connected with an active session
+   */
+  suspend() {
+    if (this.#suspended) return;
+    if (
+      !this.#connected ||
+      this.#connecting ||
+      this.#dead ||
+      !this.#session.tokenID
+    ) {
+      throw new Error("An active Ribbon session is required to suspend");
+    }
+    this.#suspend();
+  }
+
+  #suspend() {
+    this.#suspended = true;
+    this.#connectionAttempt++;
+    clearInterval(this.#pinger.interval);
+    this.#pinger.interval = undefined;
+    if (this.#reconnectTimeout) clearTimeout(this.#reconnectTimeout);
+    this.#reconnectTimeout = null;
+    const socket = this.#socket;
+    this.#socket = null;
+    if (!socket) return;
+    socket.onopen = socket.onmessage = socket.onclose = socket.onerror = null;
+    socket.close();
+  }
+
+  /**
+   * Reconnect a suspended ribbon to its existing session. On failure the ribbon goes back to being suspended.
+   * @param timeoutMs How long to wait for the server to accept the session
+   * @throws {Error} if the ribbon is not suspended, or the session cannot be resumed in time
+   */
+  async resume(timeoutMs = 5_000) {
+    if (!this.#suspended || this.#resuming)
+      throw new Error("Ribbon is not suspended");
+    if (!this.#session.tokenID) throw new Error("Missing Ribbon session");
+    if (!Number.isFinite(timeoutMs) || timeoutMs <= 0)
+      throw new Error("Invalid Ribbon resume timeout");
+    this.#suspended = false;
+    this.#resuming = true;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(
+          () => failed("Ribbon resume timed out"),
+          timeoutMs
+        );
+        const cleanup = () => {
+          clearTimeout(timer);
+          this.emitter.off("session", resumed);
+          this.emitter.off("client.dead", failed);
+          this.emitter.off("client.fail", failed);
+        };
+        const resumed = () => {
+          cleanup();
+          resolve();
+        };
+        const failed = (reason: unknown) => {
+          cleanup();
+          reject(reason instanceof Error ? reason : new Error(String(reason)));
+        };
+        this.emitter.on("session", resumed);
+        this.emitter.on("client.dead", failed);
+        this.emitter.on("client.fail", failed);
+        void this.#connect();
+      });
+      if (this.#suspended || !this.#connected)
+        throw new Error("Ribbon disconnected during resume");
+      this.#pinger.interval = setInterval(() => this.#ping(), 2500);
+    } catch (error) {
+      this.#suspend();
+      throw error;
+    } finally {
+      this.#resuming = false;
+    }
+  }
+
+  /** @internal */
   snapshot(): RibbonSnapshot {
-    return {
+    const { interval: _, ...pinger } = this.#pinger;
+    return structuredClone<RibbonSnapshot>({
       token: this.#token,
       handling: this.#handling,
       connection: this.#connection,
@@ -1026,22 +1121,15 @@ export class Ribbon {
       api: this.#api.defaults,
       self: this.#self,
 
-      pinger: { ...this.#pinger },
+      pinger,
       session: { ...this.#session },
 
       sentID: this.#sentID,
       receivedID: this.#receivedID,
       flags: this.#flags,
       lastDisconnectReason: this.lastDisconnectReason,
-      sentQueue: this.#sentQueue.map(({ id, packet }) => ({
-        id,
-        packet: typeof packet === "string" ? packet : Buffer.from(packet)
-      })),
-      receivedQueue: this.#receivedQueue.map(({ command, data, id }) => ({
-        command,
-        data: deepCopy(data),
-        id
-      })),
+      sentQueue: this.#sentQueue,
+      receivedQueue: this.#receivedQueue,
       lastReconnect: this.#lastReconnect,
       reconnectCount: this.#reconnectCount,
       reconnectPenalty: this.#reconnectPenalty,
@@ -1049,13 +1137,18 @@ export class Ribbon {
 
       options: { ...this.#options },
       emitter: {
-        maxListeners: this.emitter.maxListeners,
+        maxListeners: {
+          default: this.emitter.maxListeners.default,
+          overrides: Array.from(this.emitter.maxListeners.overrides)
+        },
         verbose: this.emitter.verbose
       }
-    };
+    });
   }
 
-  static async fromSnapshot(snapshot: RibbonSnapshot) {
+  /** @internal */
+  static async fromSnapshot(data: RibbonSnapshot) {
+    const snapshot = structuredClone(data);
     const codec = await Ribbon.#getCodec(
       snapshot.transport,
       snapshot.connection,
@@ -1077,27 +1170,28 @@ export class Ribbon {
       status: snapshot.status
     });
 
+    ribbon.#suspended = true;
+    ribbon.#session = snapshot.session;
+    ribbon.#pinger = { ...snapshot.pinger, interval: undefined };
     ribbon.#sentID = snapshot.sentID;
     ribbon.#receivedID = snapshot.receivedID;
-    ribbon.#flags = snapshot.flags;
+    ribbon.#flags =
+      snapshot.flags &
+      ~(Ribbon.FLAGS.DEAD | Ribbon.FLAGS.CONNECTING | Ribbon.FLAGS.TIMING_OUT);
     ribbon.lastDisconnectReason = snapshot.lastDisconnectReason;
     ribbon.#sentQueue = snapshot.sentQueue.map(({ id, packet }) => ({
       id,
       packet: typeof packet === "string" ? packet : Buffer.from(packet)
     }));
-    ribbon.#receivedQueue = snapshot.receivedQueue.map(
-      ({ command, data, id }) => ({
-        command,
-        data: deepCopy(data),
-        id
-      })
-    );
+    ribbon.#receivedQueue = snapshot.receivedQueue;
     ribbon.#lastReconnect = snapshot.lastReconnect;
     ribbon.#reconnectCount = snapshot.reconnectCount;
     ribbon.#reconnectPenalty = snapshot.reconnectPenalty;
 
-    ribbon.#options = { ...snapshot.options };
-    ribbon.emitter._maxListeners = snapshot.emitter.maxListeners;
+    ribbon.emitter._maxListeners = {
+      default: snapshot.emitter.maxListeners.default,
+      overrides: new Map(snapshot.emitter.maxListeners.overrides)
+    };
     ribbon.emitter.verbose = snapshot.emitter.verbose;
 
     return ribbon;
