@@ -843,7 +843,7 @@ export class Ribbon {
         break;
       case "server.migrate": {
         const { endpoint } = msg.data;
-        this.log(`Migrating to worker ${endpoint}`);
+        this.log(`Switching endpoint to ${endpoint}`);
         this.#switch(endpoint.replace("/ribbon/", ""));
         break;
       }
