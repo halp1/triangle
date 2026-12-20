@@ -173,6 +173,8 @@ export class Client {
 
     api.update({ token });
     const me = api.users.me();
+    // awaited after the ribbon connects, keep an early failure from going unhandled
+    me.catch(() => {});
 
     const handling: Types.Game.Handling = options.game?.handling || {
       arr: 0,
@@ -206,7 +208,7 @@ export class Client {
         const t = setTimeout(() => {
           ribbon.destroy();
           reject("Failed to connect: Connection timeout");
-        }, 5000);
+        }, 15_000);
         ribbon.emitter.once("client.ready", (d) => {
           if (d) {
             clearTimeout(t);
@@ -551,7 +553,7 @@ export class Client {
           cleanup();
           newRibbon.destroy();
           reject(new Error("Failed to reconnect: Connection timeout"));
-        }, 5000);
+        }, 15_000);
         newRibbon.emitter.on("client.ready", ready);
         newRibbon.emitter.on("client.fail", fail);
 
