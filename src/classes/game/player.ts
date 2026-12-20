@@ -1,10 +1,13 @@
 import { Game } from ".";
+import { captureLiveEngine, restoreLiveEngine } from "./utils";
 
 import type { Engine } from "../../engine";
 import type { Game as GameTypes } from "../../types";
 import type { Events } from "../../types";
 import type { Hook } from "../../utils";
 import type { Client } from "../client";
+
+import type { PlayerSnapshot } from "./types";
 
 export enum SpectatingState {
   Inactive,
@@ -176,6 +179,25 @@ export class Player {
     this.#queue = [];
     this.#releaseFrameWaiters();
     this.engine.events.removeAllListeners();
+  }
+
+  /** @internal */
+  snapshot(): PlayerSnapshot {
+    return structuredClone({
+      engine: captureLiveEngine(this.engine),
+      state: this.state,
+      queue: this.#queue,
+      ended: this.#ended
+    });
+  }
+
+  /** @internal */
+  restore(snapshot: PlayerSnapshot) {
+    const state = structuredClone(snapshot);
+    restoreLiveEngine(this.engine, state.engine);
+    this.state = state.state;
+    this.#queue = state.queue;
+    this.#ended = state.ended;
   }
 
   #tickOnce() {

@@ -1,6 +1,8 @@
-import { Mino, Queue } from "../../engine";
+import { type Engine, Mino, Queue } from "../../engine";
 
 import type { Game } from "../../types";
+
+import type { LiveEngineSnapshot } from "./types";
 
 export const getFullFrame = (
   options: Game.ReadyOptions
@@ -137,3 +139,34 @@ export const sf = (frame: number) => [
   Math.floor(frame),
   Math.round((frame % 1) * 10) / 10
 ];
+
+export function captureLiveEngine(engine: Engine): LiveEngineSnapshot {
+  return {
+    state: engine.snapshot(),
+    handling: engine.handling,
+    b2b: engine.b2b,
+    gameOptions: engine.gameOptions,
+    garbageOptions: engine.garbageQueue.options,
+    misc: { ...engine.misc, date: engine.misc.date?.getTime() },
+    pc: engine.pc
+  };
+}
+
+export function restoreLiveEngine(
+  engine: Engine,
+  snapshot: LiveEngineSnapshot
+) {
+  engine.fromSnapshot(snapshot.state);
+  engine.handling = snapshot.handling;
+  engine.b2b = snapshot.b2b;
+  engine.gameOptions = snapshot.gameOptions;
+  engine.garbageQueue.options = snapshot.garbageOptions;
+  engine.misc = {
+    ...snapshot.misc,
+    date:
+      snapshot.misc.date === undefined
+        ? undefined
+        : new Date(snapshot.misc.date)
+  };
+  engine.pc = snapshot.pc;
+}
