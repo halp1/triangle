@@ -9,7 +9,8 @@ export interface Room {
 
   "room.leave": string;
 
-  "room.kick": "hostkick" | "hostban";
+  /** `reconnect` when another session of the same account joins a room */
+  "room.kick": "hostkick" | "hostban" | "reconnect";
 
   "room.update": {
     id: string;
@@ -17,7 +18,8 @@ export interface Room {
     name: string;
     name_safe?: string;
     type: RoomTypes.Type;
-    owner: string;
+    /** `null` while the room has no host */
+    owner: string | null;
     creator: string;
     allowChat?: boolean;
     userLimit: number;
