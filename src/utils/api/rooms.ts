@@ -16,6 +16,12 @@ export namespace Rooms {
     players: number;
     count: number;
   }
+
+  export interface Menu {
+    quickplay: { total: number; playing: number };
+    royale: { total: number; playing: number };
+    roomcount: number;
+  }
 }
 
 export const rooms = (get: Get, _: Post, __: APIDefaults) => {
@@ -29,14 +35,13 @@ export const rooms = (get: Get, _: Post, __: APIDefaults) => {
         else return [];
       }
     },
+    /** Player counts shown on the main menu */
     menu: async () => {
-      const res = await get<{ rooms: Rooms.Room[] }>({ uri: "rooms/menu" });
+      const res = await get<Rooms.Menu>({ uri: "rooms/menu" });
 
-      if (res === null) return [];
-      else {
-        if (res.success) return res.rooms;
-        else return [];
-      }
+      if (res.success === false) throw new Error(res.error.msg);
+      const { success: _, ...menu } = res;
+      return menu;
     }
   };
 };
