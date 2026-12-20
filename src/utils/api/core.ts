@@ -26,9 +26,48 @@ const cleanup = async () => {
     /* empty */
   }
 };
+/** Best effort: a read-only home directory must not turn an HTTP error into a filesystem error */
+const saveErrorPage = async (now: number, text: string) => {
+  try {
+    const dir = path.join(os.homedir(), ".trianglejs", "errors");
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(path.join(dir, `${now}.html`), text);
+  } catch {
+    /* empty */
+  }
+};
+
 export type Res<T = any> =
   | { success: false; error: { msg: string; [key: string]: any } }
   | ({ success: true } & T);
+
+/** How long a request may wait for response headers before it is retried */
+export const REQUEST_TIMEOUT = 4_000;
+const ATTEMPTS = 3;
+
+/**
+ * TETR.IO occasionally accepts a request and never answers it.
+ * Each attempt is aborted after `REQUEST_TIMEOUT` and retried.
+ */
+const request = async (url: string, init: RequestInit) => {
+  for (let attempt = 1; ; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT);
+    try {
+      return await fetch(url, { ...init, signal: controller.signal });
+    } catch (err) {
+      if (!controller.signal.aborted || attempt >= ATTEMPTS) {
+        if (controller.signal.aborted)
+          throw new Error(
+            `no response after ${ATTEMPTS} attempts of ${REQUEST_TIMEOUT}ms`
+          );
+        throw err;
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+};
 
 export const core = (defaults: APIDefaults) => {
   cleanup().catch(() => null);
@@ -48,7 +87,7 @@ export const core = (defaults: APIDefaults) => {
       await cleanup();
       let res: Response;
       try {
-        res = await fetch(
+        res = await request(
           `${defaults.endpoint ?? "https://tetr.io/api/"}${uri}`,
           {
             headers: {
@@ -78,19 +117,9 @@ export const core = (defaults: APIDefaults) => {
         if (res.status === 429)
           throw new Error(`Rate limit (429) on GET to ${uri}`);
         else {
-          try {
-            await fs.readdir(path.join(os.homedir(), ".trianglejs", "errors"));
-          } catch {
-            await fs.mkdir(path.join(os.homedir(), ".trianglejs", "errors"), {
-              recursive: true
-            });
-          }
           const now = Date.now();
           const text = await copy.text();
-          await fs.writeFile(
-            path.join(os.homedir(), ".trianglejs", "errors", `${now}.html`),
-            text
-          );
+          await saveErrorPage(now, text);
           if (copy.status === 404) throw new Error(`404 on GET to ${uri}`);
 
           if (text.includes("<title>Server error</title>"))
@@ -140,7 +169,7 @@ export const core = (defaults: APIDefaults) => {
       await cleanup();
       let res: Response;
       try {
-        res = await fetch(
+        res = await request(
           `${defaults.endpoint ?? "https://tetr.io/api/"}${uri}`,
           {
             method: "POST",
@@ -180,19 +209,9 @@ export const core = (defaults: APIDefaults) => {
         if (res.status === 429)
           throw new Error(`Rate limit (429) on GET to ${uri}`);
         else {
-          try {
-            await fs.readdir(path.join(os.homedir(), ".trianglejs", "errors"));
-          } catch {
-            await fs.mkdir(path.join(os.homedir(), ".trianglejs", "errors"), {
-              recursive: true
-            });
-          }
           const now = Date.now();
           const text = await copy.text();
-          await fs.writeFile(
-            path.join(os.homedir(), ".trianglejs", "errors", `${now}.html`),
-            text
-          );
+          await saveErrorPage(now, text);
           console.log(text);
           if (copy.status === 404) throw new Error(`404 on POST to ${uri}`);
           if (text.includes("<title>Maintenance</title>"))
