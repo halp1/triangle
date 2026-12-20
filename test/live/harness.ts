@@ -45,6 +45,7 @@ let nonceCounter = 0;
 export class LiveContext {
   readonly #lease: Lease;
   readonly #hooks: { off: () => void }[] = [];
+  readonly #timers: ReturnType<typeof setTimeout>[] = [];
 
   constructor(lease: Lease) {
     this.#lease = lease;
@@ -129,7 +130,7 @@ export class LiveContext {
     predicate: (data: In[K]) => boolean = () => true,
     ms = 15_000
   ) {
-    return new Promise<In[K]>((resolve, reject) => {
+    const promise = new Promise<In[K]>((resolve, reject) => {
       const timer = setTimeout(() => {
         off();
         reject(
@@ -138,6 +139,7 @@ export class LiveContext {
           )
         );
       }, ms);
+      this.#timers.push(timer);
       const off = this.on(client, event, (data) => {
         if (!predicate(data)) return;
         clearTimeout(timer);
@@ -145,6 +147,9 @@ export class LiveContext {
         resolve(data);
       });
     });
+    // a test that fails before awaiting this should not also report an unhandled rejection
+    promise.catch(() => {});
+    return promise;
   }
 
   /** Resolves only if no matching event arrives within `ms` */
@@ -169,6 +174,36 @@ export class LiveContext {
         throw new Error(`Timed out waiting for ${what}`);
       await sleep(50);
     }
+  }
+
+  /**
+   * Creates a room with `players` in the player bracket and `spectators` in the spectator bracket.
+   * TETR.IO puts new members in the spectator bracket and needs two players to start a game.
+   */
+  async gameRoom(
+    host: Client,
+    players: Client[],
+    spectators: Client[] = [],
+    config: RoomTypes.SetConfigItem[] = []
+  ) {
+    const room = await this.room(
+      host,
+      [...players, ...spectators].filter((c) => c !== host),
+      config
+    );
+    for (const client of players) await room.move(client.user.id, "player");
+    for (const client of spectators)
+      await room.move(client.user.id, "spectator");
+    return room;
+  }
+
+  /** Starts the room's game and waits until `clients` are past the countdown (about 10s) */
+  async startGame(room: Room, clients: Client[]) {
+    const rounds = clients.map((client) =>
+      this.waitFor(client, "client.game.round.start", undefined, 30_000)
+    );
+    await room.start();
+    return Promise.all(rounds);
   }
 
   /** Installs `tick` on every round this client plays. Reassign `.tick` to change behavior mid-game. */
@@ -223,6 +258,7 @@ export class LiveContext {
 
   /** @internal */
   cleanup() {
+    this.#timers.splice(0).forEach((timer) => clearTimeout(timer));
     this.#hooks.splice(0).forEach((hook) => hook.off());
   }
 }
