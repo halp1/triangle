@@ -244,12 +244,18 @@ export class ClientPool {
     } as ClientOptions;
 
     return this.#connect(async () => {
-      try {
-        return await Client.create(options);
-      } catch (error) {
-        if (!String(error).includes("429")) throw error;
-        await sleep(2000);
-        return await Client.create(options);
+      for (let attempt = 1; ; attempt++) {
+        try {
+          return await Client.create(options);
+        } catch (error) {
+          const message = String(error);
+          const transient =
+            message.includes("429") ||
+            message.includes("timeout") ||
+            message.includes("no response");
+          if (!transient || attempt >= 3) throw error;
+          await sleep(2000 * attempt);
+        }
       }
     });
   }
