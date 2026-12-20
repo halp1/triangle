@@ -7,12 +7,14 @@ import { expect } from "bun:test";
 liveTest("plays a single round to the end", { a: 1, b: 1 }, async (ctx) => {
   const [a] = ctx.a;
   const [b] = ctx.b;
-  const room = await ctx.room(a, [b]);
+  const room = await ctx.gameRoom(a, [a, b]);
   ctx.play(a, dropper(6));
   ctx.play(b, idle);
 
   const starts = [a, b].map((c) => ctx.waitFor(c, "client.game.start"));
-  const rounds = [a, b].map((c) => ctx.waitFor(c, "client.game.round.start"));
+  const rounds = [a, b].map((c) =>
+    ctx.waitFor(c, "client.game.round.start", undefined, 30_000)
+  );
   const over = ctx.waitFor(a, "client.game.over", undefined, 60_000);
   const roundEnds = [a, b].map((c) =>
     ctx.waitFor(c, "client.game.round.end", undefined, 60_000)
@@ -56,13 +58,18 @@ liveTest(
   async (ctx) => {
     const [a] = ctx.a;
     const [b] = ctx.b;
-    const room = await ctx.room(a, [b], [{ index: "match.ft", value: 2 }]);
+    const room = await ctx.gameRoom(
+      a,
+      [a, b],
+      [],
+      [{ index: "match.ft", value: 2 }]
+    );
     ctx.play(a, dropper());
     ctx.play(b, idle);
 
     const start = ctx.waitFor(b, "client.game.start");
     const rounds = ctx.collect(b, "client.game.round.start");
-    const end = ctx.waitFor(b, "client.game.end", undefined, 120_000);
+    const end = ctx.waitFor(b, "client.game.end", undefined, 150_000);
 
     await room.start();
     expect((await start).multi).toBe(true);
@@ -74,19 +81,16 @@ liveTest(
     expect(winner.id).toBe(ctx.ids.b);
     expect(winner.points).toBe(2);
   },
-  { timeout: 150_000 }
+  { timeout: 180_000 }
 );
 
 liveTest("aborts a running game", { a: 1, b: 1 }, async (ctx) => {
   const [a] = ctx.a;
   const [b] = ctx.b;
-  const room = await ctx.room(a, [b]);
+  const room = await ctx.gameRoom(a, [a, b]);
   ctx.play(a, idle);
   ctx.play(b, idle);
-
-  const rounds = [a, b].map((c) => ctx.waitFor(c, "client.game.round.start"));
-  await room.start();
-  await Promise.all(rounds);
+  await ctx.startGame(room, [a, b]);
 
   await expect(b.room!.abort()).rejects.toThrow();
 
@@ -105,13 +109,10 @@ liveTest(
   async (ctx) => {
     const [a] = ctx.a;
     const [b] = ctx.b;
-    const room = await ctx.room(a, [b]);
+    const room = await ctx.gameRoom(a, [a, b]);
     ctx.play(a, idle);
     ctx.play(b, idle);
-
-    const rounds = [a, b].map((c) => ctx.waitFor(c, "client.game.round.start"));
-    await room.start();
-    await Promise.all(rounds);
+    await ctx.startGame(room, [a, b]);
 
     const left = ctx.waitFor(b, "client.game.over");
     const aEnds = ctx.waitFor(a, "client.game.end", undefined, 30_000);
@@ -128,15 +129,16 @@ liveTest("applies handling set outside a room", { a: 1, b: 1 }, async (ctx) => {
   const handling = { ...defaultHandling, das: 7, dcd: 1 };
   a.handling = handling;
 
-  const room = await ctx.room(a, [b]);
+  const room = await ctx.gameRoom(a, [a, b]);
   expect(() => (a.handling = defaultHandling)).toThrow();
   ctx.play(a, idle);
   ctx.play(b, idle);
 
   const ready = ctx.waitFor(b, "game.ready");
-  await room.start();
+  await ctx.startGame(room, [a, b]);
   const self = (await ready).players.find((p) => p.userid === ctx.ids.a)!;
   expect(self.options.handling).toMatchObject({ das: 7, dcd: 1 });
+  expect(a.game!.self!.engine.handling).toMatchObject({ das: 7, dcd: 1 });
   await room.abort();
 });
 
@@ -146,7 +148,7 @@ liveTest(
   async (ctx) => {
     const [a] = ctx.a;
     const [b] = ctx.b;
-    const room = await ctx.room(a, [b]);
+    const room = await ctx.gameRoom(a, [a, b]);
     const protocol = [a, b].flatMap((c) => [
       ctx.collect(c, "kick"),
       ctx.collect(c, "nope")
@@ -155,14 +157,17 @@ liveTest(
     ctx.play(a, greedy(3));
     const garbageEvents: unknown[] = [];
     const beforeInput: number[] = [];
-    const bTick = ctx.play(b, ({ events }) => {
-      garbageEvents.push(...events.filter((e) => e.type === "garbage"));
-      return { beforeInput: (iges) => void beforeInput.push(iges.length) };
+    // garbage only tanks, and shows up as a tick event, when B locks a piece
+    const drop = dropper(120);
+    const bTick = ctx.play(b, async (data) => {
+      garbageEvents.push(...data.events.filter((e) => e.type === "garbage"));
+      return {
+        ...(await drop(data)),
+        beforeInput: (iges) => void beforeInput.push(iges.length)
+      };
     });
 
-    const rounds = [a, b].map((c) => ctx.waitFor(c, "client.game.round.start"));
-    await room.start();
-    await Promise.all(rounds);
+    await ctx.startGame(room, [a, b]);
     b.game!.self!.forcePauseIGEs = true;
 
     await ctx.until(
@@ -182,7 +187,7 @@ liveTest(
     );
     await ctx.until(
       () => garbageEvents.length > 0,
-      10_000,
+      30_000,
       "garbage tick event"
     );
 
