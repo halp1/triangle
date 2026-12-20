@@ -20,6 +20,8 @@ import { Self } from "./self";
 
 import type { Game as GameTypes } from "../../types";
 
+import type { GameSnapshot } from "./types";
+
 export const moveElementToFirst = <T>(arr: T[], n: number) => [
   arr[n],
   ...arr.slice(0, n),
@@ -51,18 +53,30 @@ export class Game {
   static fps = 60;
 
   /** @hideconstructor */
-  constructor(client: Client, players: GameTypes.Ready["players"]) {
+  constructor(
+    client: Client,
+    players: GameTypes.Ready["players"],
+    restored?: GameSnapshot
+  ) {
     this.#client = client;
     this.#strategy = this.#client.spectatingStrategy;
 
     const self = players.find((p) => p.userid === client.user.id);
 
-    if (self) {
+    if (self && (!restored || restored.self)) {
       this.self = new Self(client, players);
     }
     this.rawPlayers = players;
 
-    this.#init();
+    this.#init(restored);
+    if (restored) {
+      this.players.forEach((player, index) =>
+        player.restore(restored.players[index])
+      );
+      if (restored.self) this.self?.restore(restored.self);
+    } else {
+      this.#startSpectating();
+    }
   }
 
   /**
@@ -76,18 +90,15 @@ export class Game {
 
     this.#client.ribbon.fasterPing = false;
 
-    if (this.#spectatingTimeout) {
-      clearTimeout(this.#spectatingTimeout);
-      this.#spectatingTimeout = null;
-    }
+    this.#pauseSpectating();
 
     delete this.#client.game;
   }
 
-  #init() {
+  #init(restored?: GameSnapshot) {
     this.#client.ribbon.fasterPing = true;
 
-    this.self?.init();
+    this.self?.init(restored?.self?.timing.phase);
 
     this.#client.ribbon.emitter.setMaxListeners(
       ["game.replay", "game.replay.state", "game.replay.end"],
@@ -100,11 +111,48 @@ export class Game {
     this.self?._setPlayerLookup((gameid) =>
       this.players.find((p) => p.gameid === gameid)
     );
+  }
 
+  #startSpectating() {
     this.#spectatingTimeout = setTimeout(
       this.#tick.bind(this),
       1000 / Game.fps
     );
+  }
+
+  #pauseSpectating() {
+    if (this.#spectatingTimeout) clearTimeout(this.#spectatingTimeout);
+    this.#spectatingTimeout = null;
+  }
+
+  /**
+   * Stops gameplay and spectating ticks, waiting for any tick in progress to finish.
+   * Call this before `client.snapshot()`.
+   */
+  async pause() {
+    await this.self?.pause();
+    this.#pauseSpectating();
+  }
+
+  /** @internal */
+  snapshot(): GameSnapshot {
+    return {
+      rawPlayers: structuredClone(this.rawPlayers),
+      players: this.players.map((player) => player.snapshot()),
+      self: this.self?.snapshot() ?? null
+    };
+  }
+
+  /** @internal */
+  static fromSnapshot(client: Client, snapshot: GameSnapshot) {
+    return new Game(client, structuredClone(snapshot.rawPlayers), snapshot);
+  }
+
+  /** @internal */
+  resume() {
+    if (this.#client.game !== this || this.#spectatingTimeout) return;
+    this.#startSpectating();
+    this.self?.resume();
   }
 
   #tick() {

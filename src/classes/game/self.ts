@@ -1,7 +1,7 @@
 import { type BotWrapper, type Hook, Logger } from "../../utils";
 
 import { Game, moveElementToFirst } from ".";
-import { getFullFrame } from "./utils";
+import { captureLiveEngine, getFullFrame, restoreLiveEngine } from "./utils";
 
 import type { Engine } from "../../engine";
 import type { Game as GameTypes } from "../../types";
@@ -9,6 +9,7 @@ import type { Events } from "../../types";
 import type { Client } from "../client";
 
 import type { Player } from "./player";
+import type { SelfSnapshot } from "./types";
 
 export class Self {
   static #logger = new Logger("Triangle.js");
@@ -21,12 +22,17 @@ export class Self {
   #incomingGarbage: (GameTypes.Replay.Frames.IGEFrame & { frame: number })[] =
     [];
   #timeout: NodeJS.Timeout | null = null;
+  #countdownDeadline: number | null = null;
+  #immediate?: ReturnType<typeof setImmediate>;
   #messageQueue: GameTypes.Client.Events[] = [];
   #target: GameTypes.Target = { strategy: "even" };
   #pauseIGEs = false;
   #forcePauseIGEs = false;
   #igeQueue: GameTypes.IGE[] = [];
-  #deferredIGEs = new Set<() => boolean>();
+  #deferredIGEs = new Map<
+    () => boolean,
+    { ige: GameTypes.IGE; deadline: number }
+  >();
   #releasedIGEs = new Set<GameTypes.IGE>();
   #findPlayer: (gameid: number) => Player | undefined = () => undefined;
   #slowTickWarning = false;
@@ -35,6 +41,13 @@ export class Self {
   // eslint-disable-next-line no-unused-private-class-members
   #isPractice = false;
   #over = false;
+  #pausedAt: number | null = null;
+
+  get #paused() {
+    return this.#pausedAt !== null;
+  }
+  #activeTick?: Promise<void>;
+  #pendingIGEs: SelfSnapshot["deferredIGEs"] = [];
 
   /** The client's engine */
   engine!: Engine;
@@ -100,10 +113,9 @@ export class Self {
     this.#over = true;
     this.#hook.destroy();
 
-    if (this.#timeout)
-      this.#timeout = (clearTimeout(this.#timeout) as any) || null;
+    this.#cancelTick();
 
-    this.#deferredIGEs.forEach((cancel) => cancel());
+    this.#deferredIGEs.forEach((_, cancel) => cancel());
     this.#deferredIGEs.clear();
     this.#releasedIGEs.clear();
     this.#igeQueue = [];
@@ -115,21 +127,31 @@ export class Self {
   }
 
   /** Initialize the client's game. You don't need to call this manually. */
-  init() {
-    this.#hook.on("game.match", (_data) => {});
-    this.#hook.once("game.start", () => {
-      this.#timeout = setTimeout(
-        () => {
-          this.#start();
-        },
-        this.options.countdown_count * this.options.countdown_interval +
-          this.options.precountdown +
-          this.options.prestart
-      );
-      this.#hook.once("game.abort", () => clearTimeout(this.#timeout!));
-    });
-
+  init(phase: SelfSnapshot["timing"]["phase"] = "waiting") {
+    if (phase === "waiting") {
+      this.#hook.once("game.start", () => {
+        const { countdown_count, countdown_interval, precountdown, prestart } =
+          this.options;
+        this.#countdownDeadline =
+          Date.now() +
+          countdown_count * countdown_interval +
+          precountdown +
+          prestart;
+        this.#scheduleCountdown();
+      });
+    }
     this.#hook.on("game.replay.ige", (data) => this.#handleIGE(data));
+  }
+
+  #scheduleCountdown() {
+    if (this.#paused || this.#over || this.#countdownDeadline === null) return;
+    this.#timeout = setTimeout(
+      () => {
+        this.#countdownDeadline = null;
+        this.#start();
+      },
+      Math.max(0, this.#countdownDeadline - Date.now())
+    );
   }
 
   #start() {
@@ -158,7 +180,7 @@ export class Self {
       this.engine
     ]);
 
-    this.#timeout = setTimeout(this.#tickGame.bind(this), 0);
+    this.#timeout = setTimeout(this.#runTick, 0);
   }
 
   #flushFrames() {
@@ -193,8 +215,126 @@ export class Self {
     return returnFrames;
   }
 
+  #cancelTick() {
+    if (this.#timeout) clearTimeout(this.#timeout);
+    if (this.#immediate) clearImmediate(this.#immediate);
+    this.#timeout = null;
+    this.#immediate = undefined;
+  }
+
+  #runTick = () => {
+    if (this.#over || this.#paused) return;
+    this.#activeTick = Promise.resolve()
+      .then(() => this.#tickGame())
+      .finally(() => {
+        this.#activeTick = undefined;
+      });
+  };
+
+  /** @internal */
+  async pause() {
+    this.#pausedAt ??= performance.now();
+    this.#cancelTick();
+    await this.#activeTick;
+  }
+
+  /** @internal */
+  snapshot(): SelfSnapshot {
+    if (this.#activeTick || this.#over) {
+      throw new Error("Wait for game.pause() before taking a snapshot");
+    }
+    const now = this.#pausedAt ?? performance.now();
+    const timing: SelfSnapshot["timing"] =
+      this.startTime !== null
+        ? { phase: "playing", elapsed: now - this.startTime }
+        : this.#countdownDeadline !== null
+          ? { phase: "countdown", startsAt: this.#countdownDeadline }
+          : { phase: "waiting" };
+    return structuredClone({
+      engine: captureLiveEngine(this.engine),
+      frameQueue: this.#frameQueue,
+      incomingGarbage: this.#incomingGarbage,
+      messageQueue: this.#messageQueue,
+      keyQueue: this.keyQueue,
+      igeQueue: this.#igeQueue,
+      deferredIGEs: [
+        ...this.#pendingIGEs,
+        ...Array.from(this.#deferredIGEs.values(), ({ ige, deadline }) => ({
+          ige,
+          remaining: Math.max(0, deadline - performance.now())
+        }))
+      ],
+      releasedIGEIndexes: this.#igeQueue.flatMap((ige, index) =>
+        this.#releasedIGEs.has(ige) ? [index] : []
+      ),
+      target: this.#target,
+      serverTargets: this.serverTargets,
+      enemies: this.enemies,
+      canTarget: this.canTarget,
+      pauseIGEs: this.#pauseIGEs,
+      forcePauseIGEs: this.#forcePauseIGEs,
+      timing,
+      lastIGEFlushAgo: now - this.lastIGEFlush
+    });
+  }
+
+  /** @internal */
+  restore(snapshot: SelfSnapshot) {
+    const state = structuredClone(snapshot);
+    this.#pausedAt ??= performance.now();
+    restoreLiveEngine(this.engine, state.engine);
+    this.#frameQueue = state.frameQueue;
+    this.#incomingGarbage = state.incomingGarbage;
+    this.#messageQueue = state.messageQueue;
+    this.keyQueue = state.keyQueue;
+    this.#igeQueue = state.igeQueue;
+    this.#releasedIGEs = new Set(
+      state.releasedIGEIndexes.map((index) => this.#igeQueue[index])
+    );
+    this.#pendingIGEs = state.deferredIGEs;
+    this.#target = state.target;
+    this.serverTargets = state.serverTargets;
+    this.enemies = state.enemies;
+    this.canTarget = state.canTarget;
+    this.#pauseIGEs = state.pauseIGEs;
+    this.#forcePauseIGEs = state.forcePauseIGEs;
+    const { timing } = state;
+    this.startTime =
+      timing.phase === "playing" ? this.#pausedAt - timing.elapsed : null;
+    this.#countdownDeadline =
+      timing.phase === "countdown" ? timing.startsAt : null;
+    this.lastIGEFlush = this.#pausedAt - state.lastIGEFlushAgo;
+  }
+
+  /** @internal */
+  resume() {
+    if (this.#over || this.#pausedAt === null) return;
+    const pausedFor = performance.now() - this.#pausedAt;
+    this.#pausedAt = null;
+    this.lastIGEFlush += pausedFor;
+    for (const { ige, remaining } of this.#pendingIGEs.splice(0)) {
+      const source = this.#deferralSource(ige);
+      if (source) this.#defer(ige, source.player, source.frame, remaining);
+      else {
+        this.#releasedIGEs.add(ige);
+        this.#igeQueue.push(ige);
+      }
+    }
+    if (this.startTime === null) {
+      this.#scheduleCountdown();
+      return;
+    }
+    this.startTime += pausedFor;
+    const nextFrame =
+      this.startTime + ((this.engine.frame + 1) * 1000) / Game.fps;
+    this.#timeout = setTimeout(
+      this.#runTick,
+      Math.max(0, nextFrame - performance.now())
+    );
+  }
+
   async #tickGame(): Promise<void> {
-    if (this.#over) return;
+    if (this.#over || this.#paused) return;
     const runAfter: GameTypes.Tick.Out["runAfter"] = [];
     let beforeInput: GameTypes.Tick.Out["beforeInput"];
     if (this.tick) {
@@ -336,15 +476,13 @@ export class Self {
         this.#slowTickWarning = true;
       }
 
+      if (this.#paused) return;
       if (target <= 0) {
-        setImmediate(this.#tickGame.bind(this));
+        this.#immediate = setImmediate(this.#runTick);
         return;
       }
 
-      this.#timeout = setTimeout(
-        this.#tickGame.bind(this),
-        Math.max(0, target)
-      );
+      this.#timeout = setTimeout(this.#runTick, Math.max(0, target));
     } catch (e) {
       console.error(e);
       throw e;
@@ -361,7 +499,7 @@ export class Self {
   }
 
   #flushIGEs() {
-    if (this.#over) return;
+    if (this.#over || this.#paused) return;
     if (
       this.igesPaused &&
       this.lastIGEFlush + Self.maxIGETimeout > performance.now()
@@ -394,7 +532,12 @@ export class Self {
     return { player, frame };
   }
 
-  #defer(ige: GameTypes.IGE, player: Player, frame: number) {
+  #defer(
+    ige: GameTypes.IGE,
+    player: Player,
+    frame: number,
+    remaining = Self.#maxDeferTime
+  ) {
     const wait = player.awaitFrame(frame);
     const cancel = () => {
       if (!this.#deferredIGEs.delete(cancel)) return false;
@@ -409,9 +552,12 @@ export class Self {
       this.#igeQueue.push(ige);
       this.#flushIGEs();
     };
-    const timeout = setTimeout(release, Self.#maxDeferTime);
+    const timeout = setTimeout(release, remaining);
 
-    this.#deferredIGEs.add(cancel);
+    this.#deferredIGEs.set(cancel, {
+      ige,
+      deadline: performance.now() + remaining
+    });
     wait.promise.then(release);
   }
 
