@@ -13,7 +13,13 @@ import { Social } from "../social";
 import type { Types } from "../..";
 import type { Events, Game as GameTypes } from "../../types";
 
-import type { ClientOptions, ClientUser, GameOptions, Warning } from "./types";
+import type {
+  ClientOptions,
+  ClientSnapshot,
+  ClientUser,
+  GameOptions,
+  Warning
+} from "./types";
 
 export type * from "./types";
 
@@ -236,6 +242,70 @@ export class Client {
     client.social = Social.create(client, options.social || {}, data.social);
 
     return client;
+  }
+
+  /**
+   * Capture the client's full state so it can be restored later with `Client.fromSnapshot()`.
+   * Pause the game and suspend the ribbon first so no ticks or packets run mid-capture.
+   * @example
+   * await client.game?.pause();
+   * client.ribbon.suspend();
+   * const snapshot = client.snapshot();
+   *
+   * const restored = await Client.fromSnapshot(snapshot);
+   * await restored.resume();
+   */
+  snapshot(): ClientSnapshot {
+    return {
+      user: { ...this.user },
+      token: this.token,
+      handling: { ...this.handling },
+      ribbon: this.ribbon.snapshot(),
+      social: this.social.snapshot(),
+      room: this.room?.snapshot() ?? null,
+      game: this.game?.snapshot() ?? null,
+      api: structuredClone(this.api.defaults),
+      spectatingStrategy: this.spectatingStrategy,
+      suppressWarnings: this.suppressWarnings?.slice()
+    };
+  }
+
+  /**
+   * Rebuild a client from `client.snapshot()`.
+   * The returned client is suspended and must be reconnected with `client.resume()`.
+   */
+  static async fromSnapshot(snapshot: ClientSnapshot): Promise<Client> {
+    const ribbon = await Ribbon.fromSnapshot(snapshot.ribbon);
+    const client = new Client(
+      snapshot.token,
+      snapshot.user.sessionID,
+      ribbon,
+      snapshot.ribbon.self,
+      snapshot.user.userAgent,
+      {
+        handling: { ...snapshot.handling },
+        spectatingStrategy: snapshot.spectatingStrategy
+      },
+      snapshot.suppressWarnings?.slice()
+    );
+    client.api.update(structuredClone(snapshot.api));
+    client.social = Social.fromSnapshot(
+      structuredClone(snapshot.social),
+      client
+    );
+    if (snapshot.room) client.room = Room.fromSnapshot(client, snapshot.room);
+    if (snapshot.game) client.game = Game.fromSnapshot(client, snapshot.game);
+    return client;
+  }
+
+  /**
+   * Resume the ribbon session and any paused game.
+   * @param timeoutMs How long to wait for the server to accept the session
+   * @throws {Error} if the ribbon is not suspended, or the session cannot be resumed in time
+   */
+  async resume(timeoutMs = 5_000) {
+    await this.ribbon.resume(timeoutMs);
+    this.game?.resume();
   }
 
   /**

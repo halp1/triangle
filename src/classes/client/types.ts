@@ -3,6 +3,7 @@ import type { APIDefaults } from "../../utils";
 import type { GameSnapshot, SpectatingStrategy } from "../game";
 import type { RibbonOptions } from "../ribbon";
 import type { RibbonSnapshot } from "../ribbon/types";
+import type { RoomSnapshot } from "../room/types";
 import type { SocialSnapshot } from "../social/types";
 
 export interface GameOptions {
@@ -79,8 +80,10 @@ export interface ClientSnapshot {
   handling: Game.Handling;
   ribbon: RibbonSnapshot;
   social: SocialSnapshot;
-  // room: RoomSnapshot;
-  game: GameSnapshot;
+  room: RoomSnapshot | null;
+  spectatingStrategy: SpectatingStrategy;
+  suppressWarnings?: Warning[];
+  game: GameSnapshot | null;
   api: APIDefaults;
 }
 
