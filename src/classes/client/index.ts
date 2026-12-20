@@ -518,26 +518,45 @@ export class Client {
       throw new Error("Client is not disconnected.");
     }
 
+    this.room?.destroy();
+    this.social.destroy();
+
     const newRibbon = await this.ribbon.clone();
-    this.ribbon.destroy();
+    await this.ribbon.destroy();
     this.ribbon = newRibbon;
 
     const data = await new Promise<Events.in.Client["client.ready"]>(
       (resolve, reject) => {
-        const t = setTimeout(() => {
+        const cleanup = () => {
+          clearTimeout(t);
+          newRibbon.emitter.off("client.ready", ready);
+          newRibbon.emitter.off("client.fail", fail);
+        };
+        const ready = (d: Events.in.Client["client.ready"]) => {
+          if (!d) return;
+          cleanup();
+          resolve(d);
+        };
+        const fail = (e: Error) => {
+          cleanup();
           newRibbon.destroy();
-          reject("Failed to connect");
+          reject(new Error("Failed to reconnect: " + e.message));
+        };
+        const t = setTimeout(() => {
+          cleanup();
+          newRibbon.destroy();
+          reject(new Error("Failed to reconnect: Connection timeout"));
         }, 5000);
-        this.ribbon.emitter.once("client.ready", (d) => {
-          if (d) {
-            clearTimeout(t);
-            resolve(d);
-          }
-        });
+        newRibbon.emitter.on("client.ready", ready);
+        newRibbon.emitter.on("client.fail", fail);
+
+        newRibbon.open();
       }
     );
     delete this.room;
+    delete this.game;
     this.social = Social.create(this, this.social.config, data.social);
+    this.disconnected = false;
   }
 
   /** The client's current handling. Do not change the client's handling while in a room. */
