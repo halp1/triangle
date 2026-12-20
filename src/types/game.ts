@@ -382,6 +382,8 @@ export namespace Game {
     zenith_mods?: any[];
     zenith_ally?: any[];
     zenith_allyexpert?: boolean;
+    zenith_isshadowedside?: boolean;
+    zenith_elf?: boolean;
     TEMP_zenith_rng?: boolean;
     TEMP_zenith_grace?: string;
     garbagearebump?: number;
@@ -622,6 +624,18 @@ export namespace Game {
       was180Used: boolean;
       wasCCWUsed: boolean;
       wasCWUsed: boolean;
+
+      norevive?: boolean;
+      lastwasinject?: boolean;
+      lastinject?: number;
+      maxrank?: number;
+      alonesince?: number;
+      snapshotting?: {
+        current: Record<string, number>;
+        finalized: unknown[];
+      };
+      /** Holiday event state */
+      elf?: Record<string, unknown>;
     };
     clearsbypiece?: Record<string, Record<string, number>>;
   }
