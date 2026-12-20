@@ -384,7 +384,9 @@ export class Room {
     return await this.#client.wrap(
       "room.chat.send",
       { content: message, pinned },
-      "room.chat"
+      "room.chat",
+      undefined,
+      (chat) => chat.user._id === this.#client.user.id
     );
   }
 
