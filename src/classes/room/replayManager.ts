@@ -7,9 +7,10 @@ export class ReplayManager {
   #replay: VersusReplay;
   constructor(
     readyPlayers: Game.Ready["players"],
-    roomPlayers: Room["players"]
+    roomPlayers: Room["players"],
+    snapshot?: VersusReplay
   ) {
-    this.#replay = {
+    this.#replay = snapshot ?? {
       gamemode: null,
       id: null,
       ts: new Date().toString(),
@@ -289,6 +290,10 @@ export class ReplayManager {
           return user;
         })
     );
+  }
+
+  static fromSnapshot(snapshot: VersusReplay) {
+    return new ReplayManager([], [], snapshot);
   }
 
   export() {
