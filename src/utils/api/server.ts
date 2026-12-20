@@ -89,9 +89,9 @@ export const server = (get: Get, _: Post, options: APIDefaults) => {
       {
         method: "GET",
         headers: {
-          // Authorization: `Bearer ${options.token}`,
           "User-Agent": options.userAgent
-        }
+        },
+        signal: AbortSignal.timeout(5000)
       }
     );
     const res = new Uint8Array(await req.arrayBuffer());
