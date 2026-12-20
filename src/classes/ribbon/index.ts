@@ -578,6 +578,8 @@ export class Ribbon {
       if (this.#socket && this.#socket.readyState === WebSocket.OPEN) {
         this.#socket.send(packet);
       }
+      if (command !== "ping")
+        this.emitter.emit("client.ribbon.send", { command, data });
       return;
     }
 
