@@ -454,21 +454,20 @@ export class Social {
    * await client.social.invite(await client.social.resolve('halp'));
    */
   invite(userID: string): Promise<void> {
-    this.#client.emit("social.invite", userID);
+    return new Promise<void>((resolve, reject) => {
+      const onError = (e: string) => {
+        clearTimeout(timeout);
+        this.#hook.off("client.error", onError);
+        reject(e);
+      };
+      const timeout = setTimeout(() => {
+        this.#hook.off("client.error", onError);
+        resolve();
+      }, 100);
+      this.#hook.on("client.error", onError);
 
-    return Promise.race([
-      new Promise<never>((_, reject) => {
-        const onError = (e: string) => {
-          this.#hook.off("client.error", onError);
-          reject(e);
-        };
-        this.#hook.once("client.error", onError);
-      }),
-
-      new Promise<void>((resolve) => {
-        setTimeout(resolve, 100);
-      })
-    ]);
+      this.#client.emit("social.invite", userID);
+    });
   }
 
   /**

@@ -91,7 +91,7 @@ export class Relationship {
    * relationship.invite();
    */
   invite() {
-    this.#social.invite(this.id);
+    return this.#social.invite(this.id);
   }
 
   /**
