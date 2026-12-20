@@ -7,11 +7,13 @@ import { ReplayManager } from "./replayManager";
 import type { Events, Game as GameTypes, Room as RoomTypes } from "../../types";
 import type { Hook } from "../../utils";
 
-import type { SpectateData } from "./types";
+import type { RoomSnapshot, SpectateData } from "./types";
 
 export class Room {
   #client: Client;
   #hook: Hook<Events.in.all>;
+  #topic: Record<string, unknown> = {};
+  #info: Record<string, unknown> = {};
   /** the ID of the room */
   id!: string;
   /** Whether or not the room is public */
@@ -84,9 +86,33 @@ export class Room {
     this.#init();
   }
 
+  /** @internal */
+  snapshot(): RoomSnapshot {
+    const { chats, replay, gameStart, ...fields } = this;
+    return structuredClone({
+      data: { ...fields, topic: this.#topic, info: this.#info },
+      chats,
+      replay: replay?.export() ?? null,
+      gameStartedAgo: gameStart === null ? null : performance.now() - gameStart
+    });
+  }
+
+  /** @internal */
+  static fromSnapshot(client: Client, snapshot: RoomSnapshot) {
+    const { data, chats, replay, gameStartedAgo } = structuredClone(snapshot);
+    const room = new Room(client, data);
+    room.chats = chats;
+    room.gameStart =
+      gameStartedAgo === null ? null : performance.now() - gameStartedAgo;
+    room.replay = replay && ReplayManager.fromSnapshot(replay);
+    return room;
+  }
+
   #handleUpdate(data: Events.in.Room["room.update"]) {
     this.id = data.id;
     this.auto = data.auto;
+    this.#topic = data.topic;
+    this.#info = data.info;
 
     [
       "public",

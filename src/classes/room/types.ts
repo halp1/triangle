@@ -1,9 +1,10 @@
-import type { Room } from "../../types";
+import type { Events, VersusReplay } from "../../types";
 
 export interface RoomSnapshot {
-  id: string;
-  public: boolean;
-  type: Room.Type;
+  data: Events.in.Room["room.update"];
+  chats: Events.in.Room["room.chat"][];
+  gameStartedAgo: number | null;
+  replay: VersusReplay | null;
 }
 
 export interface SpectateData {
