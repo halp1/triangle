@@ -16,7 +16,7 @@ export const getFullFrame = (
         type: options.bagtype,
         minLength: 7,
         seed: options.seed
-      }) as Game.Mino[],
+      }).raw(),
       hold: {
         piece: null,
         locked: false
