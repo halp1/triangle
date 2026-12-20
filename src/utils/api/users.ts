@@ -91,7 +91,8 @@ export namespace Users {
     banner_revision: number;
     bio: string;
     friendCount: number;
-    friendedYou: boolean;
+    /** Absent when false */
+    friendedYou?: boolean;
   }
 }
 
@@ -163,11 +164,11 @@ export const banStatusMessage = (me: Users.Me) => {
 export const users = (get: Get, post: Post, __: APIDefaults) => {
   /** Checks whethere a user exists */
   const exists = async (username: string): Promise<boolean> => {
-    const res = await get<{ exists: boolean }>({
-      uri: `users/${username}/exists`
+    const res = await get<{ exists?: boolean }>({
+      uri: `users/${encodeURIComponent(username.trim())}/exists`
     });
     if (res.success === false) throw new Error(res.error.msg);
-    return res.exists;
+    return res.exists === true;
   };
 
   /** Resolves a username to a user ID */
