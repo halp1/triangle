@@ -1,6 +1,6 @@
 import { Client } from "../../src/classes/client";
 
-import { greedy } from "./bots";
+import { greedy, idle } from "./bots";
 import { liveTest, sleep } from "./harness";
 
 import { expect } from "bun:test";
@@ -88,18 +88,16 @@ liveTest(
   async (ctx) => {
     const a = await ctx.fresh("a");
     const [b] = ctx.b;
-    const room = await ctx.room(a, [b]);
-    await b.room!.switch("spectator");
+    const room = await ctx.gameRoom(a, [a, b]);
     const protocol = [ctx.collect(b, "kick"), ctx.collect(b, "nope")];
 
     ctx.play(a, greedy(2));
-    const round = ctx.waitFor(a, "client.game.round.start");
-    await room.start();
-    await round;
+    ctx.play(b, idle);
+    await ctx.startGame(room, [a, b]);
     await ctx.reachFrame(a, 120);
-    await ctx.until(() => !!b.game, 5000, "spectator game");
-    await b.game!.spectate("all");
-    const watched = b.game!.players[0];
+    const gameid = a.game!.self!.gameid;
+    await b.game!.spectate([gameid]);
+    const watched = b.game!.players.find((p) => p.gameid === gameid)!;
 
     await a.game!.pause();
     a.ribbon.suspend();
@@ -110,17 +108,20 @@ liveTest(
     await ctx.dispose(a);
     await restored.resume();
 
-    const frame = restored.game!.self!.engine.frame;
+    const self = restored.game!.self!;
+    const frame = self.engine.frame;
     expect(frame).toBe(snapshot.game!.self!.engine.state.frame);
+    self.tick = greedy(2);
     await sleep(5000);
-    expect(restored.game!.self!.engine.frame).toBeGreaterThan(frame + 120);
+    expect(self.engine.frame).toBeGreaterThan(frame + 120);
     await watched.awaitFrame(frame + 60).promise;
     expect(watched.engine.frame).toBeGreaterThanOrEqual(frame + 60);
 
     await restored.room!.abort();
     expect(dead).toHaveLength(0);
     for (const events of protocol) expect(events).toHaveLength(0);
-  }
+  },
+  { timeout: 120_000 }
 );
 
 liveTest("reconnects a dead client", { freshA: 1, b: 1 }, async (ctx) => {
