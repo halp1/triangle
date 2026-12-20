@@ -79,9 +79,9 @@ export interface Room {
   "room.chat.delete": {
     uid: string;
     /** Whether or not to completely delete the messages or just mark them as deleted */
-    purge: string;
+    purge?: string;
   };
-  "room.chat.clear": void;
+  "room.chat.clear": null;
   /** Fires when someone is gifted supporter in the room */
   "room.chat.gift": {
     /** UID of who gave supporter */

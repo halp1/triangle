@@ -129,6 +129,7 @@ export namespace Game {
     garbagecapmargin: number;
     garbagecapmax: number;
     garbageabsolutecap: number;
+    garbageattackcap?: number;
     garbageholesize: number;
     garbagephase: number;
     garbagequeue: boolean;
