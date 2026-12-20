@@ -9,7 +9,8 @@ import {
   type IncreasableValue,
   type IncreaseTrackerSnapshot,
   type Rotation,
-  type Tile
+  type Tile,
+  tetrominoes
 } from "../../engine";
 import { constants } from "../../engine/constants";
 import { Logger } from "../../utils";
@@ -518,7 +519,12 @@ export class Game {
         irs: state.falling.irs,
         ihs: false,
         keys: state.falling.keys,
-        location: [state.falling.x, config.board.height + 20 - state.falling.y],
+        // TETR.IO measures x from the piece's rotation center, the engine from its matrix corner
+        location: [
+          state.falling.x -
+            (tetrominoes[state.falling.type.toLowerCase()]?.matrix.dx ?? 0),
+          config.board.height + 20 - state.falling.y
+        ],
         locking: state.falling.locking,
         lockResets: state.falling.lockresets,
         rotation: state.falling.r as Rotation,
