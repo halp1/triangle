@@ -96,7 +96,7 @@ export class Room {
       "owner",
       "creator",
       "state",
-      "autoStar",
+      "autoStart",
       "match",
       "players",
       "userLimit",
