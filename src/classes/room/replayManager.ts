@@ -166,7 +166,8 @@ export class ReplayManager {
                 revivesMaxOfBoth: 0,
                 speedrun: false,
                 speedrun_seen: false,
-                splits: [0, 0, 0, 0, 0, 0, 0, 0, 0]
+                splits: [0, 0, 0, 0, 0, 0, 0, 0, 0],
+                toys_built: 0
               },
               finaltime: 0
             },

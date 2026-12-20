@@ -1,7 +1,7 @@
 {
   "name": "@haelp/teto",
   "displayName": "Triangle.js",
-  "version": "4.2.8",
+  "version": "4.2.9",
   "private": false,
   "description": "A typescript-based controllable TETR.IO client.",
   "keywords": [
@@ -110,7 +110,7 @@
     "oxlint": "^1.81.0",
     "prettier": "^3.9.6",
     "ttsc": "^0.28.5",
-    "typedoc": "^0.28.20",
-    "typescript": "^7.0.2"
+    "typedoc": "npm:typedoc-ts7@^0.28.21",
+    "typescript": "^7.1.2"
   }
 }

@@ -199,6 +199,7 @@ export interface VersusReplay {
               targetingfactor: number;
               targetinggrace: number;
               totalbonus: number;
+              toys_built: number;
             };
             zenlevel: number;
             zenprogress: number;
