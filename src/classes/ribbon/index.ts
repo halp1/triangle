@@ -342,10 +342,9 @@ export class Ribbon {
 
       return decoded;
     } catch (e) {
-      console.log("-----");
-      console.error(e);
-
-      throw new Error(`failed to unpack packet with command ${command}`);
+      throw new Error(
+        `failed to unpack packet with command ${command}: ${(e as Error).message}`
+      );
     }
   }
 
@@ -516,7 +515,16 @@ export class Ribbon {
     this.#flags |= Ribbon.FLAGS.ALIVE;
     this.#flags &= ~Ribbon.FLAGS.TIMING_OUT;
 
-    const packet = this.#processPacket(data);
+    let packet;
+    try {
+      packet = this.#processPacket(data);
+    } catch (e) {
+      this.log(
+        `${(e as Error).message} (${data.byteLength} bytes: ${Array.from(data.subarray(0, 32), (b) => b.toString(16).padStart(2, "0")).join("")})`,
+        { force: true, level: "error" }
+      );
+      return;
+    }
     this.#processMessage(packet);
     this.#processQueue();
   }
