@@ -41,34 +41,6 @@ export type Res<T = any> =
   | { success: false; error: { msg: string; [key: string]: any } }
   | ({ success: true } & T);
 
-/** How long a request may wait for response headers before it is retried */
-export const REQUEST_TIMEOUT = 4_000;
-const ATTEMPTS = 3;
-
-/**
- * TETR.IO occasionally accepts a request and never answers it.
- * Each attempt is aborted after `REQUEST_TIMEOUT` and retried.
- */
-const request = async (url: string, init: RequestInit) => {
-  for (let attempt = 1; ; attempt++) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT);
-    try {
-      return await fetch(url, { ...init, signal: controller.signal });
-    } catch (err) {
-      if (!controller.signal.aborted || attempt >= ATTEMPTS) {
-        if (controller.signal.aborted)
-          throw new Error(
-            `no response after ${ATTEMPTS} attempts of ${REQUEST_TIMEOUT}ms`
-          );
-        throw err;
-      }
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-};
-
 export const core = (defaults: APIDefaults) => {
   cleanup().catch(() => null);
 
@@ -87,7 +59,7 @@ export const core = (defaults: APIDefaults) => {
       await cleanup();
       let res: Response;
       try {
-        res = await request(
+        res = await fetch(
           `${defaults.endpoint ?? "https://tetr.io/api/"}${uri}`,
           {
             headers: {
@@ -169,7 +141,7 @@ export const core = (defaults: APIDefaults) => {
       await cleanup();
       let res: Response;
       try {
-        res = await request(
+        res = await fetch(
           `${defaults.endpoint ?? "https://tetr.io/api/"}${uri}`,
           {
             method: "POST",
