@@ -419,16 +419,31 @@ export class Social {
   async block(userID: string) {
     if (this.blocked.find((r) => r.id === userID)) return false;
     await this.#api.social.block(userID);
+    const userData = await this.who(userID);
+    this.blocked.push({
+      id: userData._id,
+      username: userData.username,
+      avatar: userData.avatar_revision
+    });
+    this.friends = this.friends.filter((r) => r.id !== userID);
+    this.other = this.other.filter((r) => r.id !== userID);
+
+    return true;
   }
 
   /**
    * Unblock a user. Note: unblocking a user will unfriend them if they are friended.
    * @example
    * await client.social.unblock(await client.social.resolve('halp'));
-   * @returns false if the user is not unblocked, true otherwise
+   * @returns false if the user is not blocked, true otherwise
    */
   async unblock(userID: string) {
+    if (!this.blocked.find((r) => r.id === userID)) return false;
     await this.#api.social.unblock(userID);
+    this.blocked = this.blocked.filter((r) => r.id !== userID);
+    this.friends = this.friends.filter((r) => r.id !== userID);
+
+    return true;
   }
 
   /**
