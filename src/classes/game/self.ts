@@ -196,6 +196,7 @@ export class Self {
   async #tickGame(): Promise<void> {
     if (this.#over) return;
     const runAfter: GameTypes.Tick.Out["runAfter"] = [];
+    let beforeInput: GameTypes.Tick.Out["beforeInput"];
     if (this.tick) {
       try {
         const snapshot = Self.unsafe__skipEngineMutationProtection
@@ -252,6 +253,7 @@ export class Self {
               return true;
             })
           );
+        beforeInput = res.beforeInput;
         if (res.runAfter)
           runAfter.push(
             ...res.runAfter.filter((ra, idx) => {
@@ -273,6 +275,8 @@ export class Self {
 
     // ideally, iges get flushed here
     this.#flushIGEs();
+    if (this.#incomingGarbage.length && typeof beforeInput === "function")
+      beforeInput(this.#incomingGarbage);
 
     const keys: typeof this.keyQueue = [];
 

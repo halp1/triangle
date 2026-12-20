@@ -1021,6 +1021,12 @@ export namespace Game {
 
     export interface Out {
       keys?: Keypress[];
+      /** Called later in the same tick, only when garbage events are pending,
+       * with the IGE frames about to be applied. Runs before `keys` are pressed.
+       */
+      beforeInput?: (
+        iges: readonly (Replay.Frames.IGEFrame & { frame: number })[]
+      ) => void;
       runAfter?: (() => void)[];
     }
 
