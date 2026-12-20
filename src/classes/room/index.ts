@@ -24,8 +24,8 @@ export class Room {
   name!: string;
   /** Safe Name of the room */
   name_safe!: string;
-  /** UID of the host */
-  owner!: string;
+  /** UID of the host, `null` while the room has no host */
+  owner!: string | null;
   /** UID of the room creator (this person can reclaim host) */
   creator!: string;
   /** The autostart state of the room */
