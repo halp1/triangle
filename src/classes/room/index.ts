@@ -345,7 +345,9 @@ export class Room {
     return await this.#client.wrap(
       "room.kick",
       { uid: id, duration },
-      "room.player.remove"
+      "room.player.remove",
+      undefined,
+      (uid) => uid === id
     );
   }
 
@@ -509,7 +511,9 @@ export class Room {
     return await this.#client.wrap(
       "room.owner.transfer",
       player,
-      "room.update.host"
+      "room.update.host",
+      undefined,
+      (host) => host === player
     );
   }
 
@@ -538,7 +542,9 @@ export class Room {
     return await this.#client.wrap(
       "room.bracket.switch",
       bracket,
-      "room.update.bracket"
+      "room.update.bracket",
+      undefined,
+      (data) => data.uid === this.#client.user.id
     );
   }
 
@@ -558,7 +564,9 @@ export class Room {
     return await this.#client.wrap(
       "room.bracket.move",
       { uid, bracket },
-      "room.update.bracket"
+      "room.update.bracket",
+      undefined,
+      (data) => data.uid === uid
     );
   }
 }

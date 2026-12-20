@@ -393,6 +393,7 @@ export class Client {
    * @param data - the data to send along with the command. For void (no) data, just pass in `undefined`
    * @param listen - the event to wait for before resolving.
    * @param error - a list of custom error events to listen for. Defaults to `["client.error"]`.
+   * @param filter - ignore `listen` events whose data does not pass this check
    * @returns the data sent by the `listen` event
    * @throws an error if the error event provided (or `client.error`) is received from TETR.IO
    * @example
@@ -403,7 +404,8 @@ export class Client {
     event: O,
     data: Events.out.all[O],
     listen: I,
-    error: (keyof Events.in.all)[] = ["client.error"]
+    error: (keyof Events.in.all)[] = ["client.error"],
+    filter?: (data: Events.in.all[I]) => boolean
   ) {
     return new Promise<Events.in.all[I]>((resolve, reject) => {
       const disband = () => {
@@ -411,6 +413,7 @@ export class Client {
         error.forEach((err) => this.off(err, rj));
       };
       const rs = (data: Events.in.all[I]) => {
+        if (filter && !filter(data)) return;
         disband();
         resolve(data);
       };
