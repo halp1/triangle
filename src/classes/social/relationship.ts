@@ -125,11 +125,10 @@ export class Relationship {
       },
       social,
       client,
-      false
+      true
     );
 
-    // todo: i really don't know if we want this line
-    relationship.ready = new Promise<void>((r) => r());
+    relationship.ready = Promise.resolve();
 
     relationship.dms = deepCopy(snapshot.dms);
     relationship.dmsLoaded = snapshot.dmsLoaded;
