@@ -353,7 +353,10 @@ export class Social {
         "social.dm",
         { recipient: userID, msg: message },
         "unsafe__social.dm",
-        ["social.dm.fail", "staff.spam", "client.error"]
+        ["social.dm.fail", "staff.spam", "client.error"],
+        (dm) =>
+          dm.data.user === this.#client.user.id &&
+          dm.stream.split(":").includes(userID)
       );
 
       return {
@@ -362,7 +365,7 @@ export class Social {
       };
     } catch (e) {
       if (this.config.suppressDMErrors)
-        return e as
+        return (e as Error).cause as
           | Events.in.all["social.dm.fail"]
           | Events.in.all["staff.spam"];
       throw e;

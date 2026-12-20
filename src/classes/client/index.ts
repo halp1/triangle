@@ -423,7 +423,9 @@ export class Client {
       const rj = (error: string) => {
         disband();
         reject(
-          new Error(`[wrap ${event} -> ${listen}] ${error}\nTrace: ${stack}`)
+          new Error(`[wrap ${event} -> ${listen}] ${error}\nTrace: ${stack}`, {
+            cause: error
+          })
         );
       };
 
