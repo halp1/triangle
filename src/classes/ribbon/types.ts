@@ -1,9 +1,7 @@
 import { Ribbon, type LoggingLevel, type Spool, type Transport } from ".";
 
 import type { Events, Game, Social } from "../../types";
-import type { APIDefaults, APITypes, EventEmitter } from "../../utils";
-
-import { Buffer } from "buffer/index.js";
+import type { APIDefaults, APITypes } from "../../utils";
 
 export namespace RibbonEvents {
   export type Raw<T> = {
@@ -67,7 +65,6 @@ export interface RibbonSnapshot {
 
   pinger: {
     heartbeat: number;
-    interval: NodeJS.Timeout;
     last: number;
     time: number;
   };
@@ -81,7 +78,7 @@ export interface RibbonSnapshot {
   receivedID: number;
   flags: number;
   lastDisconnectReason: Ribbon["lastDisconnectReason"];
-  sentQueue: { id: number; packet: Buffer | string }[];
+  sentQueue: { id: number; packet: Uint8Array | string }[];
   receivedQueue: { command: string; data?: any; id?: any }[];
   lastReconnect: number;
   reconnectCount: number;
@@ -95,7 +92,10 @@ export interface RibbonSnapshot {
   };
 
   emitter: {
-    maxListeners: EventEmitter<Events.in.all>["maxListeners"];
+    maxListeners: {
+      default: number;
+      overrides: [keyof Events.in.all, number][];
+    };
     verbose: boolean;
   };
 }
