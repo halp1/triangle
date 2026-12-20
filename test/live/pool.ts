@@ -250,9 +250,7 @@ export class ClientPool {
         } catch (error) {
           const message = String(error);
           const transient =
-            message.includes("429") ||
-            message.includes("timeout") ||
-            message.includes("no response");
+            message.includes("429") || message.includes("timeout");
           if (!transient || attempt >= 3) throw error;
           await sleep(2000 * attempt);
         }
