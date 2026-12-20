@@ -298,12 +298,25 @@ const register = (
     async () => {
       const lease = await getPool().acquire(needs);
       const ctx = new LiveContext(lease);
+      const died = new Promise<never>((_, reject) => {
+        for (const client of [...lease.a, ...lease.b])
+          ctx.on(client, "client.dead", (reason) =>
+            reject(
+              new Error(
+                `${client.user.username}'s connection died mid-test: ${reason}`
+              )
+            )
+          );
+      });
+      died.catch(() => {});
       try {
-        await withTimeout(fn(ctx), active, name).catch((error) => {
-          if (String(error).includes(`Timed out after ${active}ms: ${name}`))
-            lease.timedOut = true;
-          throw error;
-        });
+        await withTimeout(Promise.race([fn(ctx), died]), active, name).catch(
+          (error) => {
+            if (String(error).includes(`Timed out after ${active}ms: ${name}`))
+              lease.timedOut = true;
+            throw error;
+          }
+        );
         if (lease.errors.length > 0)
           throw new Error(
             `Protocol validation failed:\n${lease.errors.join("\n\n")}`
