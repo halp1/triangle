@@ -265,6 +265,19 @@ If you add test replays for the engine, you can bundle them into a compressed ar
 bun bundle-test-data
 ```
 
+#### Live tests
+
+`test/live` exercises every capability that talks to TETR.IO (ribbon, REST, social, rooms, gameplay, spectating, snapshots and the channel API) with two bot accounts. Plain `bun test` skips it.
+
+Copy `.env.test.example` to `.env.test`, set `TOKEN_1` and `TOKEN_2` to the tokens of two bot accounts, then run:
+
+```bash
+bun run build:typia
+bun run test:live
+```
+
+Tests lease clients from a shared pool. `LIVE_POOL_SIZE` sets how many sessions each account may hold at once, and tests needing more are skipped. The suite refuses to run against non-bot accounts. It friends the two accounts with each other and restores that state when it finishes. Tests that create public rooms only run with `LIVE_PUBLIC=1`.
+
 ## Credits
 
 - Made by [halp](https://github.com/halp1) [(website under construction)](https://haelp.dev)
