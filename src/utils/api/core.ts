@@ -26,7 +26,7 @@ const cleanup = async () => {
     /* empty */
   }
 };
-/** Best effort: a read-only home directory must not turn an HTTP error into a filesystem error */
+
 const saveErrorPage = async (now: number, text: string) => {
   try {
     const dir = path.join(os.homedir(), ".trianglejs", "errors");
