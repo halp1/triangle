@@ -372,7 +372,7 @@ export class Room {
   }
 
   /**
-   * Send a  message to the room's chat.
+   * Send a message to the room's chat.
    * The `pinned` parameter is the same as using the `/announce` command in TETR.IO
    * The `pinned` parameter being true will result in an error if the client is not host.
    * @example
