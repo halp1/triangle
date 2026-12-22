@@ -91,8 +91,7 @@ export namespace Users {
     banner_revision: number;
     bio: string;
     friendCount: number;
-    /** Absent when false */
-    friendedYou?: boolean;
+    friendedYou?: true;
   }
 }
 
