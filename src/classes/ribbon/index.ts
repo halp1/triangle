@@ -467,7 +467,7 @@ export class Ribbon {
     if (this.#reconnectTimeout !== null) return;
 
     this.#socket?.close();
-    if (Date.now() - this.#lastReconnect > 4000) this.#reconnectCount = 0;
+    if (Date.now() - this.#lastReconnect > 40000) this.#reconnectCount = 0;
 
     this.#lastReconnect = Date.now();
 
