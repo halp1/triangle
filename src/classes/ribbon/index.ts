@@ -65,6 +65,14 @@ export class Ribbon {
     F_ID: 128
   } as const;
 
+  static #unnumberedCommands = new Set([
+    "new",
+    "session",
+    "packets",
+    "ping",
+    "die"
+  ]);
+
   static SLOW_CODEC_THRESHOLD = 100;
 
   static #validateIncomingMessage: null | typeof validateIncomingMessage = null;
@@ -142,8 +150,7 @@ export class Ribbon {
       case "json":
         return {
           transport,
-          encode: (msg, data) =>
-            JSON.stringify(data ? { command: msg, data } : { command: msg }),
+          encode: (command, data) => JSON.stringify({ command, data }),
           decode: (data) => JSON.parse(data.toString("utf-8"))
         };
       case "binary": {
@@ -560,38 +567,14 @@ export class Ribbon {
 
   #pipe(command: string, data?: Record<string, any>) {
     if (this.#suspended) return;
-    const packet = this.#encode(command, data);
+    let packet = this.#encode(command, data);
 
-    if (!Buffer.isBuffer(packet)) {
-      this.log(
-        "SEND UTF " +
-          command +
-          " " +
-          JSON.stringify(
-            data,
-            (_key, value) => {
-              if (
-                value &&
-                typeof value === "object" &&
-                value.type === "Buffer" &&
-                Array.isArray(value.data)
-              ) {
-                return `Buffer<${value.data.length}>`;
-              }
-              return value;
-            },
-            2
-          )?.replace(/"Buffer<(\d+)>"/g, "Buffer<$1>")
-      );
-      if (this.#socket && this.#socket.readyState === WebSocket.OPEN) {
-        this.#socket.send(packet);
-      }
-      if (command !== "ping")
-        this.emitter.emit("client.ribbon.send", { command, data });
-      return;
-    }
+    const numbered =
+      typeof packet === "string"
+        ? !Ribbon.#unnumberedCommands.has(command)
+        : packet[0] & Ribbon.CODEC_FLAGS.F_ID;
 
-    if (!(packet[0] & Ribbon.CODEC_FLAGS.F_ID)) {
+    if (!numbered) {
       this.log(
         "SEND " +
           command +
@@ -620,7 +603,8 @@ export class Ribbon {
 
     const id = ++this.#sentID;
 
-    new Bits(packet).seek(8).write(id, 24);
+    if (typeof packet === "string") packet = `{"id":${id},${packet.slice(1)}`;
+    else new Bits(packet).seek(8).write(id, 24);
 
     this.#sentQueue.push({ id, packet });
 
@@ -750,7 +734,10 @@ export class Ribbon {
 
         if (this.#session.tokenID !== null) {
           this.#pipe("packets", {
-            packets: this.#sentQueue.map((item) => item.packet)
+            // the server closes the connection if these are JSON strings
+            packets: this.#sentQueue.map(({ packet }) =>
+              typeof packet === "string" ? JSON.parse(packet) : packet
+            )
           });
         } else {
           this.#pipe("server.authorize", {
