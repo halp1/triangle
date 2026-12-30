@@ -230,7 +230,15 @@ export class GarbageQueue {
 
     const res: OutgoingGarbage[] = [];
 
-    this.queue = this.queue.sort((a, b) => a.frame - b.frame);
+    const ready: IncomingGarbage[] = [];
+    const waiting: IncomingGarbage[] = [];
+    for (let i = 0; i < this.queue.length; i++) {
+      const item = this.queue[i];
+      const isReady =
+        item.frame + this.options.garbage.speed <= (hard ? frame : frame - 1);
+      (isReady ? ready : waiting).push(item);
+    }
+    this.queue = ready;
 
     if (
       this.options.messiness.timeout &&
@@ -247,11 +255,6 @@ export class GarbageQueue {
 
     for (let i = 0; i < lines && this.queue.length !== 0; i++) {
       const item = this.queue[0];
-
-      // TODO: Fix this
-      // The real game uses an "active" system where garbages have a proptery, may be an issue later
-      if (item.frame + this.options.garbage.speed > (hard ? frame : frame - 1))
-        break;
 
       item.amount--;
       this.lastReceivedCount++;
@@ -283,6 +286,9 @@ export class GarbageQueue {
         }
       }
     }
+
+    // like TETR.IO, garbage that is not ready moves behind what is left
+    this.queue.push(...waiting);
 
     return res;
   }
