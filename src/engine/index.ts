@@ -59,6 +59,10 @@ export type PCOptions =
   | {
       garbage: number;
       b2b: number;
+      /** Whether B2B gained only from the all clear adds attack. Defaults to true. */
+      sends?: boolean;
+      /** Whether all clear B2B stacks with the B2B of the clear itself */
+      dupes?: boolean;
     };
 
 export interface B2BOptions {
@@ -1412,18 +1416,19 @@ export class Engine {
 
     this.stats.garbage.cleared += garbageCleared;
 
+    const isDifficult =
+      (!!this.lastSpin && this.lastSpin !== "none") || lines >= 4;
+    const pcB2B = pc && this.pc ? this.pc.b2b : 0;
+    let b2bGain = isDifficult ? 1 : 0;
+    if (pcB2B) b2bGain = this.pc && this.pc.dupes ? b2bGain + pcB2B : pcB2B;
+    const sendsB2B =
+      !pc || !this.pc || this.pc.sends !== false || b2bGain !== pcB2B;
+
     let brokeB2B: false | number = this.stats.b2b;
     if (lines > 0) {
       this.stats.combo++;
-      if (
-        ((this.lastSpin && this.lastSpin !== "none") || lines >= 4) &&
-        !(pc && this.pc && this.pc.b2b)
-      ) {
-        this.stats.b2b++;
-        brokeB2B = false;
-      }
-      if (pc && this.pc && this.pc.b2b) {
-        this.stats.b2b += this.pc.b2b;
+      if (b2bGain > 0) {
+        this.stats.b2b += b2bGain;
         brokeB2B = false;
       }
 
@@ -1444,7 +1449,7 @@ export class Engine {
 
     const garbage = garbageCalcV2(
       {
-        b2b: Math.max(this.stats.b2b, 0),
+        b2b: sendsB2B ? Math.max(this.stats.b2b, 0) : 0,
         combo: Math.max(this.stats.combo, 0),
         enemies: 0,
         lines,

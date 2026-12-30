@@ -397,7 +397,9 @@ export class Game {
       pc: options.allclears
         ? {
             garbage: options.allclear_garbage,
-            b2b: options.allclear_b2b
+            b2b: options.allclear_b2b,
+            sends: options.allclear_b2b_sends,
+            dupes: options.allclear_b2b_dupes
           }
         : false,
       b2b: {
