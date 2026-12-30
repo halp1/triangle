@@ -80,14 +80,33 @@ export namespace Server {
   }
 }
 
+interface Spool {
+  name: string;
+  host: string;
+  flag: string;
+  location: string;
+}
+
+/** Max time (ms) to pick a spool. Shorter than TETR.IO's 10s to fit in the ribbon resume timeout. */
+const SPOOL_TIMEOUT = 4000;
+/** Time (ms) to wait for more spools after each response */
+const SPOOL_SETTLE_TIME = 1500;
+/** Stop waiting once this many spools without high load have responded */
+const ENOUGH_SPOOLS = 3;
+
 export const server = (get: Get, _: Post, options: APIDefaults) => {
-  const getDespool = async (endpoint: string, index: string) => {
+  const getDespool = async (
+    endpoint: string,
+    index: string,
+    signal: AbortSignal
+  ) => {
     const req = await fetch(
       encodeURI(
         `https://${endpoint}/spool?${Date.now()}-${index}-${Math.floor(1e6 * Math.random())}`
       ),
       {
         method: "GET",
+        signal,
         headers: {
           "User-Agent": options.userAgent
         }
@@ -126,34 +145,67 @@ export const server = (get: Get, _: Post, options: APIDefaults) => {
     return parseSpoolData(res);
   };
 
-  const findFastestAvailableSpool = async (
-    spools: { name: string; host: string; flag: string; location: string }[]
-  ): Promise<{
-    name: string;
-    host: string;
-    flag: string;
-    location: string;
-  }> => {
-    try {
-      return await Promise.any(
-        spools.map(async (s, index) => {
-          const spool = await getDespool(s.host, index.toString());
-          if (spool.flags.avoidDueToHighLoad || spool.flags.recentlyRestarted)
-            throw new Error("Spool is unstable");
-          return s;
-        })
-      );
-    } catch {
-      console.log(
-        `${chalk.yellow("[Triangle.js]")}: All spools down or recently restarted (unstable). Falling back to root TETR.IO host.`
-      );
-    }
-    return {
-      name: "tetr.io",
-      host: "tetr.io",
-      flag: "NL",
-      location: "osk"
-    };
+  /**
+   * Picks a spool the way TETR.IO does: offline spools are skipped, and the rest are chosen at
+   * random, weighted towards low ping and low load.
+   */
+  const findSpool = async (spools: Spool[]): Promise<Spool | null> => {
+    const available: {
+      spool: Spool;
+      rtt: number;
+      status: Awaited<ReturnType<typeof getDespool>>;
+    }[] = [];
+    const abort = new AbortController();
+
+    await new Promise<void>((resolve) => {
+      let responses = 0;
+      const deadline = setTimeout(resolve, SPOOL_TIMEOUT);
+      let settle: NodeJS.Timeout | undefined;
+      abort.signal.addEventListener("abort", () => {
+        clearTimeout(deadline);
+        clearTimeout(settle);
+      });
+
+      spools.forEach(async (spool, index) => {
+        const start = performance.now();
+        try {
+          const status = await getDespool(
+            spool.host,
+            index.toString(),
+            abort.signal
+          );
+          if (abort.signal.aborted) return;
+          if (status.flags.online) {
+            const rtt = performance.now() - start + status.latency;
+            available.push({ spool, rtt, status });
+            clearTimeout(settle);
+            settle = setTimeout(resolve, SPOOL_SETTLE_TIME);
+          }
+        } catch {
+          /* unreachable spools are treated as offline */
+        }
+        const healthy = available.filter(
+          ({ status }) => !status.flags.avoidDueToHighLoad
+        );
+        if (++responses === spools.length || healthy.length >= ENOUGH_SPOOLS)
+          resolve();
+      });
+    });
+    abort.abort();
+
+    const fastest = Math.min(...available.map(({ rtt }) => rtt));
+    const weights = available.map(({ rtt, status }) =>
+      Math.ceil(
+        ((status.flags.avoidDueToHighLoad ? 5 : 50) * (fastest / rtt) ** 3) /
+          Math.max(1, 8 * status.load[0] - 3.8)
+      )
+    );
+    let roll = Math.random() * weights.reduce((a, b) => a + b, 0);
+    return (
+      available.find((_, i) => (roll -= weights[i]) < 0)?.spool ??
+      available.at(-1)?.spool ??
+      null
+    );
   };
 
   return {
@@ -170,12 +222,7 @@ export const server = (get: Get, _: Post, options: APIDefaults) => {
         endpoint: string;
         spools: {
           token: string;
-          spools: {
-            name: string;
-            host: string;
-            flag: string;
-            location: string;
-          }[];
+          spools: Spool[];
         } | null;
       }>({
         uri: "server/ribbon"
@@ -185,22 +232,18 @@ export const server = (get: Get, _: Post, options: APIDefaults) => {
         throw new Error(res.error.msg);
       }
 
-      if (!useSpools || res.spools === null)
-        return {
-          host: "tetr.io",
-          endpoint: res.endpoint.replace("/ribbon/", ""),
-          token: ""
-        };
-      else {
-        const lowestPingSpool = await findFastestAvailableSpool(
-          res.spools.spools
+      const endpoint = res.endpoint.replace("/ribbon/", "");
+      const root = { host: "tetr.io", endpoint, token: "" };
+      if (!useSpools || !res.spools?.spools.length) return root;
+
+      const spool = await findSpool(res.spools.spools);
+      if (!spool) {
+        console.log(
+          `${chalk.yellow("[Triangle.js]")}: All spools are offline. Falling back to root TETR.IO host.`
         );
-        return {
-          host: lowestPingSpool.host,
-          endpoint: res.endpoint.replace("/ribbon/", ""),
-          token: res.spools.token
-        };
+        return root;
       }
+      return { host: spool.host, endpoint, token: res.spools.token };
     }
   };
 };
