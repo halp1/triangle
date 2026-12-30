@@ -452,7 +452,7 @@ export class Social {
   /**
    * Invite a user to your room.
    * Note: the TETR.IO api doesn't send a response for a successful invite.
-   * Instead, Triangle.js waits 100 milliseconds for an error, and resolves/returns if there is no error.
+   * Instead, Triangle.js waits 300 milliseconds for an error, and resolves/returns if there is no error.
    * @example
    * await client.social.invite(await client.social.resolve('halp'));
    */
@@ -466,7 +466,7 @@ export class Social {
       const timeout = setTimeout(() => {
         this.#hook.off("client.error", onError);
         resolve();
-      }, 100);
+      }, 300);
       this.#hook.on("client.error", onError);
 
       this.#client.emit("social.invite", userID);
