@@ -36,6 +36,7 @@ export class Self {
   #releasedIGEs = new Set<GameTypes.IGE>();
   #findPlayer: (gameid: number) => Player | undefined = () => undefined;
   #slowTickWarning = false;
+  #lastFlushFrame = 0;
   #players: GameTypes.Ready["players"];
   // @ts-expect-error
   // eslint-disable-next-line no-unused-private-class-members
@@ -82,8 +83,12 @@ export class Self {
   static #deferrableIGEs = new Set(["interaction_confirm", "kev", "targeted"]);
   static #maxDeferFrameGap = 200;
   static #maxDeferTime = 4000;
-  /** Frames per message */
-  static #fpm = 12;
+  /** Frames per message while catching up, and in rooms with `medium` latency or higher */
+  static #slowFlushInterval = 50;
+  /** Frames per message in rooms with `zero` or `low` latency */
+  static #fastFlushInterval = 15;
+  /** The most lag (ms) that will be caught up on. TETR.IO drops anything past this too. */
+  static #maxCatchUp = 5000;
 
   constructor(client: Client, players: GameTypes.Ready["players"]) {
     this.#client = client;
@@ -181,6 +186,18 @@ export class Self {
     ]);
 
     this.#timeout = setTimeout(this.#runTick, 0);
+  }
+
+  get #flushInterval() {
+    return ["zero", "low"].includes(this.options.latencymode ?? "medium")
+      ? Self.#fastFlushInterval
+      : Self.#slowFlushInterval;
+  }
+
+  /** Time (ms) until the next frame is due. Negative when running behind. */
+  #timeToNextFrame() {
+    const now = this.#pausedAt ?? performance.now();
+    return this.startTime! + ((this.engine.frame + 1) * 1000) / Game.fps - now;
   }
 
   #flushFrames() {
@@ -445,7 +462,12 @@ export class Self {
 
       this.#pipe(...keys);
 
-      if (this.engine.frame !== 0 && this.engine.frame % Self.#fpm === 0) {
+      const flushInterval =
+        this.#timeToNextFrame() <= 0
+          ? Self.#slowFlushInterval
+          : this.#flushInterval;
+      if (this.engine.frame - this.#lastFlushFrame >= flushInterval) {
+        this.#lastFlushFrame = this.engine.frame;
         const frames = this.#flushFrames();
         this.#client.emit("game.replay", {
           gameid: this.gameid,
@@ -465,9 +487,7 @@ export class Self {
       // flush at the time `keyQueue` is most likely to be empty (so that continuous playing doesn't cause an ige backup). Garbage might be a frame late.
       this.#flushIGEs();
 
-      const target =
-        ((this.engine.frame + 1) / Game.fps) * 1000 -
-        (performance.now() - this.startTime!);
+      const target = this.#timeToNextFrame();
 
       if (target <= -2000 && !this.#slowTickWarning) {
         Self.#logger.warn(
@@ -475,6 +495,9 @@ export class Self {
         );
         this.#slowTickWarning = true;
       }
+
+      if (target < -Self.#maxCatchUp)
+        this.startTime! -= target + Self.#maxCatchUp;
 
       if (this.#paused) return;
       if (target <= 0) {
