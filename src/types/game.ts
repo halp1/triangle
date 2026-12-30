@@ -862,7 +862,7 @@ export namespace Game {
       speedrun: boolean;
       speedrun_seen: boolean;
       splits: number[];
-      toys_built: number;
+      toys_built?: number;
     };
   }
 

@@ -4,6 +4,13 @@ import type { Game } from "../../types";
 
 import type { LiveEngineSnapshot } from "./types";
 
+/** When TETR.IO's workshop crafting event ends (2027-01-02T19:00:00Z) */
+const EVENT_END = 1798916400000;
+
+/** Stats that only exist while an event is running */
+export const getEventStats = () =>
+  Date.now() < EVENT_END ? { toys_built: 0 } : {};
+
 export const getFullFrame = (
   options: Game.ReadyOptions
 ): Game.Replay.Frames.Full & { frame: number } => ({
@@ -126,7 +133,7 @@ export const getFullFrame = (
         speedrun: false,
         speedrun_seen: false,
         splits: [0, 0, 0, 0, 0, 0, 0, 0, 0],
-        toys_built: 0
+        ...getEventStats()
       }
     },
     diyusi: 0

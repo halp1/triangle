@@ -1,5 +1,6 @@
 import { Events, type Game, type VersusReplay } from "../../types";
 import { Game as GameClass } from "../game";
+import { getEventStats } from "../game/utils";
 
 import { Room } from ".";
 
@@ -167,7 +168,7 @@ export class ReplayManager {
                 speedrun: false,
                 speedrun_seen: false,
                 splits: [0, 0, 0, 0, 0, 0, 0, 0, 0],
-                toys_built: 0
+                ...getEventStats()
               },
               finaltime: 0
             },
