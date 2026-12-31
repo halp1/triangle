@@ -427,8 +427,17 @@ export class Ribbon {
 
     try {
       const socket = this.#spool.token
-        ? new WebSocket(this.#uri, this.#spool.token)
-        : new WebSocket(this.#uri);
+        ? new WebSocket(this.#uri, {
+            protocols: this.#spool.token,
+            headers: {
+              "User-Agent": this.#userAgent
+            }
+          })
+        : new WebSocket(this.#uri, {
+            headers: {
+              "User-Agent": this.#userAgent
+            }
+          });
       this.#socket = socket;
 
       socket.binaryType = "arraybuffer";

@@ -1,3 +1,5 @@
+import { CONSTANTS } from "../utils/constants";
+
 import type { Game } from "../types";
 
 /* eslint-disable @typescript-eslint/no-empty-object-type */
@@ -21,6 +23,7 @@ export namespace ChannelAPI {
 
   const config: Types.Config = {
     sessionID: randomSessionID(),
+    userAgent: CONSTANTS.userAgent,
     host: "https://ch.tetr.io/api/",
     caching: true
   };
@@ -86,12 +89,10 @@ export namespace ChannelAPI {
     let res: ChannelAPI.Types.Response;
     try {
       res = (await fetch(`${options.host || config.host}${uri}`, {
-        headers:
-          options.sessionID || config.sessionID
-            ? {
-                "X-Session-ID": options.sessionID || config.sessionID!
-              }
-            : {}
+        headers: {
+          "X-Session-ID": options.sessionID ?? config.sessionID,
+          "User-Agent": config.userAgent
+        }
       }).then((r) => r.json())) as any;
       if (res.success === false) {
         throw new Error("Server Error", `${res.error.msg} at ${uri}`);
@@ -1295,7 +1296,8 @@ export namespace ChannelAPI {
     export type ArgsObject<Req extends object> = { [k in keyof Req]: Req[k] };
 
     export interface Config {
-      sessionID: string | null;
+      sessionID: string;
+      userAgent: string;
       /** Must include the trailing slash. Include the full url. Example: https://ch.tetr.io/api/ */
       host: string;
       caching: boolean;
