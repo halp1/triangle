@@ -73,14 +73,23 @@ export const amber = async (
         await fs.mkdir(triangleDir, { recursive: true });
       }
 
+      let response: Response;
       let text: string;
       try {
-        const response = await fetch(`${host}/js/tetrio.js`);
+        response = await fetch(`${host}/js/tetrio.js`, {
+          headers: {
+            "User-Agent": userAgent
+          }
+        });
         text = await response.text();
       } catch (e: any) {
         e.__networkError = true;
         throw e;
       }
+      if (!response.ok)
+        throw new Error(
+          `tetrio.js download was rejected (${response.status}): ${text.slice(0, 200)}`
+        );
 
       const res = await compile(splice(text));
 
@@ -103,7 +112,9 @@ export const amber = async (
         throw new Error("Network error: Failed to download tetrio.js.");
       }
 
-      logger.warn("Failed to extract new codec. Attempting to use backup...");
+      logger.warn(
+        `Failed to get new codec: ${e.message}\nAttempting to use backup...`
+      );
 
       // find a backup file
 
