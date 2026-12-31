@@ -7,5 +7,5 @@ export enum Mino {
   T = "t",
   Z = "z",
   GARBAGE = "gb",
-  BOMB = "bomb"
+  BOMB = "gbd"
 }
