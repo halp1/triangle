@@ -28,7 +28,7 @@ export interface ReplayStats {
   attacker: number;
 }
 
-const clearNames = [
+export const clearNames = [
   ["", "minitspins", "realtspins"],
   ["singles", "minitspinsingles", "tspinsingles"],
   ["doubles", "minitspindoubles", "tspindoubles"],
@@ -36,7 +36,9 @@ const clearNames = [
   ["quads", "minitspinquads", "tspinquads"],
   ["pentas", "tspinpentas", "tspinpentas"]
 ] as const;
-type ClearName = Exclude<(typeof clearNames)[number][number], ""> | "allclear";
+export type ClearName =
+  | Exclude<(typeof clearNames)[number][number], "">
+  | "allclear";
 
 const clearScores = [
   [0, 100, 400],
