@@ -43,6 +43,7 @@ const play = async (latencymode: string, frames: number, stall = 0) => {
 
   const client = {
     user: { id: "bot" },
+    ribbon: {},
     hook: () => ({
       once: (_: string, callback: () => void) => (start = callback),
       on: () => {},
@@ -79,10 +80,10 @@ const play = async (latencymode: string, frames: number, stall = 0) => {
 };
 
 test.each([
-  ["low", [15, 30, 45]],
-  ["medium", [50, 100]]
+  ["low", [14, 29, 44]],
+  ["medium", [49, 99]]
 ])("%s latency rooms use TETR.IO's message rate", async (mode, expected) => {
-  const sent = await play(mode, expected.at(-1)! + 1);
+  const sent = await play(mode, expected.at(-1)! + 2);
   expect(sent.map(({ frame }) => frame)).toEqual(expected);
 });
 
@@ -90,9 +91,7 @@ test("a long stall is caught up in large messages and capped at 5 seconds", asyn
   const sent = await play("low", 360, 20_000);
 
   const burst = sent.filter(({ at }) => at === sent[0].at);
-  expect(burst.map(({ frame }) => frame)).toEqual([
-    50, 100, 150, 200, 250, 300
-  ]);
+  expect(burst.map(({ frame }) => frame)).toEqual([49, 99, 149, 199, 249, 299]);
 
   const [resumed, ...rest] = sent.slice(burst.length);
   expect(resumed.frame).toBeLessThanOrEqual(STALL_FRAME + 5 * 60 + 15);

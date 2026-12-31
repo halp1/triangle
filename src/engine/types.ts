@@ -10,6 +10,7 @@ import type {
   Mino,
   OutgoingGarbage,
   QueueSnapshot,
+  ReplayStats,
   TetrominoSnapshot
 } from ".";
 
@@ -43,6 +44,8 @@ export interface EngineSnapshot {
   board: Board["state"];
   targets?: number[];
   stats: Engine["stats"];
+  /** Missing from snapshots made by older versions */
+  replayStats?: ReplayStats;
   glock: number;
   stock: number;
   state: number;
@@ -89,6 +92,17 @@ export interface LockRes {
   pieceTime: number;
   /** The keys pressed since the last lock */
   keysPresses: Game.Key[];
+}
+
+export interface Topout {
+  reason: "topout" | "garbagesmash";
+  /** The falling piece's flags when it failed to spawn */
+  flags: number;
+  irs: number;
+  /** The held piece, before any hold that caused the topout */
+  hold: Mino | null;
+  /** How many of the frames passed to `tick` had been applied */
+  applied: number;
 }
 
 export interface Events {
@@ -141,6 +155,9 @@ export interface Events {
   "falling.lock.pre": undefined;
   /** Fired whenever a piece locks. */
   "falling.lock": LockRes;
+
+  /** Fires when a piece cannot spawn. The engine does not stop by itself. */
+  "falling.topout": Topout;
 
   /** Fired whenever a new set of pieces is added to the queue. */
   "queue.add": Mino[];

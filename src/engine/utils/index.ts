@@ -5,6 +5,7 @@ export * from "./tetromino";
 export * from "./seed";
 export * from "./polyfills";
 export * from "./rng";
+export * from "./replayStats";
 
 export interface Handler<T> {
   type: new (...args: any[]) => T;

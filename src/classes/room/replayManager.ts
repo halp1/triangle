@@ -207,29 +207,35 @@ export class ReplayManager {
       p.replay.results.gameoverreason = data?.gameoverreason ?? "winner";
       p.alive = (data?.gameoverreason ?? "winner") === "winner";
       p.active = true;
-      p.lifetime = (p.replay.frames * 1000) / GameClass.fps;
-      if (game) {
-        const e = game.players.find((p) => p.gameid === gameid)?.engine;
-        if (e) {
-          p.stats.apm = e.dynamicStats.apm;
-          p.stats.pps = e.dynamicStats.pps;
-          p.stats.vsscore = e.dynamicStats.vs;
-          p.stats.garbagesent = e.stats.garbage.sent;
-          p.stats.garbagereceived = e.stats.garbage.receive;
-          p.replay.results.aggregatestats = {
-            apm: e.dynamicStats.apm,
-            pps: e.dynamicStats.pps,
-            vsscore: e.dynamicStats.vs
-          };
-        }
-      }
 
-      if (!p.replay.events.find((f) => f.type === "end")) {
-        p.replay.events.push({
+      let end = p.replay.events.find(
+        (f): f is Game.Replay.EndFrame => f.type === "end"
+      );
+      if (!end) {
+        // the server never relays the winner's `end`, so it is built from what is known
+        const source =
+          game?.self?.gameid === gameid
+            ? game.self
+            : game?.players.find((p) => p.gameid === gameid);
+        end = source?.endFrame(p.replay.results.gameoverreason) ?? {
           type: "end",
           frame: p.replay.frames,
-          // TODO: put real data here
           data: {}
+        };
+        p.replay.events.push(end);
+        p.replay.frames = Math.max(p.replay.frames, end.frame);
+      }
+      p.lifetime = (p.replay.frames * 1000) / GameClass.fps;
+
+      const { stats, aggregatestats } = end.data as Partial<
+        typeof p.replay.results
+      >;
+      if (stats && aggregatestats) {
+        Object.assign(p.replay.results, { stats, aggregatestats });
+        Object.assign(p.stats, aggregatestats, {
+          garbagesent: stats.garbage.sent,
+          garbagereceived: stats.garbage.received,
+          kills: stats.kills
         });
       }
     }

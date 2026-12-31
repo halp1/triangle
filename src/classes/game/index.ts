@@ -89,15 +89,13 @@ export class Game {
 
     this.players.forEach((player) => player.destroy());
 
-    this.#client.ribbon.fasterPing = false;
-
     this.#pauseSpectating();
 
     delete this.#client.game;
   }
 
   #init(restored?: GameSnapshot) {
-    this.#client.ribbon.fasterPing = true;
+    this.#client.ribbon.fasterPing = !!this.self && !restored?.self?.end;
 
     this.self?.init(restored?.self?.timing.phase);
 
@@ -635,6 +633,27 @@ export class Game {
         combo: state.stats.combo - 1,
         lines: state.stats.lines,
         pieces: state.stats.piecesplaced
+      },
+      replayStats: {
+        inputs: state.stats.inputs,
+        holds: state.stats.holds,
+        score: state.stats.score,
+        topcombo: state.stats.topcombo,
+        combopower: state.stats.combopower,
+        topbtb: state.stats.topbtb,
+        btbpower: state.stats.btbpower,
+        tspins: state.stats.tspins,
+        clears: state.stats.clears,
+        garbage: {
+          sent_nomult: state.stats.garbage.sent_nomult,
+          maxspike: state.stats.garbage.maxspike,
+          maxspike_nomult: state.stats.garbage.maxspike_nomult,
+          received: state.stats.garbage.received
+        },
+        finesse: state.stats.finesse,
+        spikeNoMult: state.spike.count_nomult,
+        kick: state.falling.kick,
+        attacker: state.killer.gameid
       },
       stock: state.stock,
       subframe: state.subframe,

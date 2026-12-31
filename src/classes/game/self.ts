@@ -1,9 +1,16 @@
 import { type BotWrapper, type Hook, Logger } from "../../utils";
 
 import { Game, moveElementToFirst } from ".";
-import { captureLiveEngine, getFullFrame, restoreLiveEngine } from "./utils";
+import {
+  captureLiveEngine,
+  getEndData,
+  getFullFrame,
+  getReplayState,
+  restoreLiveEngine,
+  strategies
+} from "./utils";
 
-import type { Engine } from "../../engine";
+import type { Engine, EngineSnapshot, Topout } from "../../engine";
 import type { Game as GameTypes } from "../../types";
 import type { Events } from "../../types";
 import type { Client } from "../client";
@@ -42,6 +49,11 @@ export class Self {
   // eslint-disable-next-line no-unused-private-class-members
   #isPractice = false;
   #over = false;
+  /** The `end` frame, once sent. The server still has to confirm it. */
+  #end: GameTypes.Replay.EndFrame | null = null;
+  #kills = 0;
+  /** The engine's state from before the `tick` function that is currently running */
+  #beforeTick: EngineSnapshot | null = null;
   #pausedAt: number | null = null;
 
   get #paused() {
@@ -116,6 +128,7 @@ export class Self {
    */
   destroy() {
     this.#over = true;
+    this.#client.ribbon.fasterPing = false;
     this.#hook.destroy();
 
     this.#cancelTick();
@@ -135,17 +148,23 @@ export class Self {
   init(phase: SelfSnapshot["timing"]["phase"] = "waiting") {
     if (phase === "waiting") {
       this.#hook.once("game.start", () => {
-        const { countdown_count, countdown_interval, precountdown, prestart } =
-          this.options;
-        this.#countdownDeadline =
-          Date.now() +
-          countdown_count * countdown_interval +
-          precountdown +
-          prestart;
+        this.#countdownDeadline = Date.now() + this.#countdownLength;
         this.#scheduleCountdown();
       });
     }
     this.#hook.on("game.replay.ige", (data) => this.#handleIGE(data));
+  }
+
+  get #countdownLength() {
+    const { options } = this;
+    if (!options.countdown) return options.prestart;
+    return (
+      options.prestart +
+      (options.stride
+        ? (options.mission ? 500 : 0) + 1000
+        : options.precountdown +
+          options.countdown_count * options.countdown_interval)
+    );
   }
 
   #scheduleCountdown() {
@@ -200,13 +219,9 @@ export class Self {
     return this.startTime! + ((this.engine.frame + 1) * 1000) / Game.fps - now;
   }
 
-  #flushFrames() {
-    let returnFrames = this.#frameQueue.filter(
-      (f) => f.frame <= this.engine.frame
-    );
-    this.#frameQueue = this.#frameQueue.filter(
-      (f) => f.frame > this.engine.frame
-    );
+  #flushFrames(provisioned: number) {
+    let returnFrames = this.#frameQueue.filter((f) => f.frame <= provisioned);
+    this.#frameQueue = this.#frameQueue.filter((f) => f.frame > provisioned);
     if (!this.canTarget)
       returnFrames = returnFrames.filter(
         (f) => f.type !== "strategy" && f.type !== "manual_target"
@@ -214,9 +229,9 @@ export class Self {
     if (!this.options.manual_allowed)
       returnFrames = returnFrames.filter((f) => f.type !== "manual_target");
 
-    // move the full frame to the front as a precaution
+    // move the initial full frame to the front as a precaution
     const fullFrameIndex = returnFrames.findIndex(
-      (frame) => frame.type === "full"
+      (frame) => frame.type === "full" && frame.frame === 0
     );
     if (fullFrameIndex >= 0) {
       returnFrames = moveElementToFirst(returnFrames, fullFrameIndex);
@@ -232,6 +247,71 @@ export class Self {
     return returnFrames;
   }
 
+  #sendFrames(provisioned: number) {
+    this.#lastFlushFrame = this.engine.frame;
+    const frames = this.#flushFrames(provisioned);
+    this.#client.emit("game.replay", {
+      gameid: this.gameid,
+      provisioned,
+      frames
+    });
+    this.#messageQueue.push({ type: "frameset", provisioned, frames });
+  }
+
+  get #replayInfo() {
+    return {
+      kills: this.#kills,
+      strategy: strategies[this.#target.strategy]
+    };
+  }
+
+  #createEnd(
+    frame: number,
+    state: EngineSnapshot,
+    reason: GameTypes.GameOverReason,
+    topout?: Topout
+  ): GameTypes.Replay.EndFrame {
+    return {
+      frame,
+      type: "end",
+      data: getEndData(state, this.options, {
+        gameid: this.gameid,
+        reason,
+        topout,
+        ...this.#replayInfo
+      })
+    };
+  }
+
+  /**
+   * @internal
+   * The `end` frame that was sent, or one for the current state if the game is still running.
+   */
+  endFrame(reason: GameTypes.GameOverReason) {
+    if (this.#end) return this.#end;
+    if (this.#over || this.startTime === null) return null;
+    const state = this.#beforeTick ?? this.engine.snapshot();
+    return this.#createEnd(state.frame, state, reason);
+  }
+
+  #sendEnd(end: GameTypes.Replay.EndFrame) {
+    this.#end = end;
+    this.#cancelTick();
+    this.#pipe(end);
+    this.#sendFrames(end.frame);
+    this.#client.ribbon.fasterPing = false;
+  }
+
+  /**
+   * @internal
+   * Tells the server that the game is over, unless the client already topped out.
+   */
+  end(reason: GameTypes.GameOverReason) {
+    if (this.#end) return;
+    const end = this.endFrame(reason);
+    if (end) this.#sendEnd(end);
+  }
+
   #cancelTick() {
     if (this.#timeout) clearTimeout(this.#timeout);
     if (this.#immediate) clearImmediate(this.#immediate);
@@ -240,7 +320,7 @@ export class Self {
   }
 
   #runTick = () => {
-    if (this.#over || this.#paused) return;
+    if (this.#over || this.#end || this.#paused) return;
     this.#activeTick = Promise.resolve()
       .then(() => this.#tickGame())
       .finally(() => {
@@ -291,7 +371,9 @@ export class Self {
       pauseIGEs: this.#pauseIGEs,
       forcePauseIGEs: this.#forcePauseIGEs,
       timing,
-      lastIGEFlushAgo: now - this.lastIGEFlush
+      lastIGEFlushAgo: now - this.lastIGEFlush,
+      kills: this.#kills,
+      end: this.#end
     });
   }
 
@@ -321,6 +403,8 @@ export class Self {
     this.#countdownDeadline =
       timing.phase === "countdown" ? timing.startsAt : null;
     this.lastIGEFlush = this.#pausedAt - state.lastIGEFlushAgo;
+    this.#kills = state.kills ?? 0;
+    this.#end = state.end ?? null;
   }
 
   /** @internal */
@@ -342,6 +426,7 @@ export class Self {
       return;
     }
     this.startTime += pausedFor;
+    if (this.#end) return;
     const nextFrame =
       this.startTime + ((this.engine.frame + 1) * 1000) / Game.fps;
     this.#timeout = setTimeout(
@@ -351,7 +436,7 @@ export class Self {
   }
 
   async #tickGame(): Promise<void> {
-    if (this.#over || this.#paused) return;
+    if (this.#over || this.#end || this.#paused) return;
     const runAfter: GameTypes.Tick.Out["runAfter"] = [];
     let beforeInput: GameTypes.Tick.Out["beforeInput"];
     if (this.tick) {
@@ -359,6 +444,7 @@ export class Self {
         const snapshot = Self.unsafe__skipEngineMutationProtection
           ? null
           : this.engine.snapshot();
+        this.#beforeTick = snapshot;
 
         const res = await this.tick({
           gameid: this.gameid,
@@ -424,11 +510,13 @@ export class Self {
             })
           );
       } catch (e) {
-        if (this.#over) return;
+        if (this.#over || this.#end) return;
         throw e;
+      } finally {
+        this.#beforeTick = null;
       }
     }
-    if (this.#over) return;
+    if (this.#over || this.#end) return;
 
     // ideally, iges get flushed here
     this.#flushIGEs();
@@ -448,10 +536,34 @@ export class Self {
     keys.splice(0, keys.length, ...keys.reverse());
 
     try {
-      const { garbage } = this.engine.tick([
-        ...this.#incomingGarbage.splice(0, this.#incomingGarbage.length),
-        ...keys
-      ]);
+      const incoming = this.#incomingGarbage.splice(0);
+      const deaths: { topout: Topout; state: EngineSnapshot }[] = [];
+      const onTopout = (topout: Topout) =>
+        deaths.push({ topout, state: this.engine.snapshot() });
+
+      const frame = this.engine.frame;
+      this.engine.events.on("falling.topout", onTopout);
+      const { garbage } = this.engine.tick([...incoming, ...keys]);
+      this.engine.events.off("falling.topout", onTopout);
+
+      if (
+        deaths.length &&
+        !this.options.stock &&
+        !this.options.infinite_stock &&
+        !this.options.zenith_duo
+      ) {
+        const [{ topout, state }] = deaths;
+        this.#pipe(...keys.slice(0, topout.applied - incoming.length));
+        this.#sendEnd(
+          this.#createEnd(
+            frame,
+            state,
+            this.options.topoutisclear ? "topout_clear" : topout.reason,
+            topout
+          )
+        );
+        return;
+      }
 
       this.#messageQueue.push(
         ...garbage.received.map((g) => ({
@@ -466,21 +578,21 @@ export class Self {
         this.#timeToNextFrame() <= 0
           ? Self.#slowFlushInterval
           : this.#flushInterval;
-      if (this.engine.frame - this.#lastFlushFrame >= flushInterval) {
-        this.#lastFlushFrame = this.engine.frame;
-        const frames = this.#flushFrames();
-        this.#client.emit("game.replay", {
-          gameid: this.gameid,
-          provisioned: this.engine.frame,
-          frames
-        });
+      if (this.engine.frame - this.#lastFlushFrame >= flushInterval)
+        this.#sendFrames(frame);
 
-        this.#messageQueue.push({
-          type: "frameset",
-          provisioned: this.engine.frame,
-          frames
+      const { fulloffset = 300, fullinterval = 300 } = this.options;
+      const sinceOffset = this.engine.frame - fulloffset;
+      if (sinceOffset === 0 || sinceOffset % fullinterval === 0)
+        this.#pipe({
+          frame: this.engine.frame,
+          type: "full",
+          data: getReplayState(
+            this.engine.snapshot(),
+            this.options,
+            this.#replayInfo
+          )
         });
-      }
 
       runAfter.forEach((f) => f());
 
@@ -607,6 +719,8 @@ export class Self {
       this.serverTargets = ige.data.targets;
     } else if (ige.type === "allow_targeting") {
       this.canTarget = ige.data.value;
+    } else if (ige.type === "kev" && ige.data.killer.gameid === this.gameid) {
+      this.#kills++;
     }
   }
 
@@ -646,14 +760,6 @@ export class Self {
 
   set target(t: GameTypes.Target) {
     if (!this.canTarget) throw new Error("Targeting not allowed.");
-    const strategyMap = {
-      even: 0,
-      elims: 1,
-      random: 2,
-      payback: 3,
-      manual: 4
-    } as const;
-
     const frame = this.engine.frame;
     if (t.strategy === "manual") {
       this.#pipe({
@@ -665,7 +771,7 @@ export class Self {
       this.#pipe({
         frame,
         type: "strategy",
-        data: strategyMap[t.strategy]
+        data: strategies[t.strategy]
       });
     }
 

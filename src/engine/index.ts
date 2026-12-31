@@ -19,8 +19,12 @@ import { Queue, type QueueInitializeParams } from "./queue";
 import { Mino } from "./queue/types";
 import {
   IncreaseTracker,
+  createReplayStats,
   deepCopy,
-  type IncreaseTrackerSnapshot
+  trackLock,
+  trackSent,
+  type IncreaseTrackerSnapshot,
+  type ReplayStats
 } from "./utils";
 import { garbageCalcV2, garbageData } from "./utils/damageCalc";
 import { type KickTable, legal, performKick } from "./utils/kicks";
@@ -39,7 +43,8 @@ import type {
   Events,
   IncreasableValue,
   LockRes,
-  SpinType
+  SpinType,
+  Topout
 } from "./types";
 import type { Rotation } from "./utils/tetromino/types";
 
@@ -120,6 +125,8 @@ export class Engine {
   #undoHook!: Hook<Events>;
   #locking = false;
   #undoSnapshotPending = false;
+  #blockout: Omit<Topout, "reason"> | null = null;
+  #applied = 0;
   board!: Board;
   lastSpin!: SpinType | null;
   lastWasClear!: boolean;
@@ -135,6 +142,7 @@ export class Engine {
     pieces: number;
     lines: number;
   };
+  replayStats!: ReplayStats;
   gameOptions!: GameOptions;
   garbageQueue!: GarbageQueue | LegacyGarbageQueue;
 
@@ -288,6 +296,8 @@ export class Engine {
       }
     };
 
+    this.replayStats = createReplayStats();
+
     this.pc = options.pc;
     this.b2b = {
       chaining: options.b2b.chaining,
@@ -364,6 +374,7 @@ export class Engine {
     this.#undoHook = new Hook(this.events);
     this.#locking = false;
     this.#undoSnapshotPending = false;
+    this.#blockout = null;
 
     if (this.misc.allowed.undo) {
       this.#undoHook.on(
@@ -451,6 +462,7 @@ export class Engine {
       subframe: this.subframe,
       targets: this.multiplayer?.targets.slice(),
       stats: deepCopy(this.stats),
+      replayStats: deepCopy(this.replayStats),
       glock: this.glock,
       stock: this.stock,
       ige: this.igeHandler.snapshot(),
@@ -525,6 +537,7 @@ export class Engine {
       this.multiplayer.targets = [...snapshot.targets];
 
     this.stats = deepCopy(snapshot.stats);
+    this.replayStats = deepCopy(snapshot.replayStats ?? createReplayStats());
     this.glock = snapshot.glock;
     this.stock = snapshot.stock;
     this.state = snapshot.state;
@@ -695,6 +708,7 @@ export class Engine {
 
   #__internal_lock(subframe = 1 - this.subframe) {
     this.falling.locking += subframe;
+    this.state |= constants.flags.STATE_FLOOR;
     return (
       this.falling.locking > this.misc.movement.lockTime ||
       !!this.#isForcedToLock() ||
@@ -811,6 +825,7 @@ export class Engine {
 
       if (Math.floor(y) !== Math.floor(this.falling.location[1])) {
         this.state &= ~constants.flags.ROTATION_ALL;
+        if (this.input.keys.softDrop) this.replayStats.score++;
       }
     }
   }
@@ -859,7 +874,7 @@ export class Engine {
 
     this.lastSpin = spin;
 
-    if (spin) {
+    if (spin !== "none") {
       this.state |= constants.flags.ROTATION_SPIN;
       if (spin === "mini") {
         this.state |= constants.flags.ROTATION_MINI;
@@ -867,6 +882,8 @@ export class Engine {
     }
 
     this.falling.totalRotations++;
+    if (typeof kick === "object")
+      this.replayStats.kick = Math.min(31, kick.index);
 
     // Handle post-rotation actions
     this.#__internal_dcd();
@@ -993,7 +1010,7 @@ export class Engine {
     });
 
     if (!ignoreBlockout && this.#considerBlockout(isHold)) {
-      // Lose Stock or Game Over
+      this.#recordBlockout();
       this.state ^= constants.flags.ACTION_IHS;
       this.falling.irs = 0;
     } else {
@@ -1007,7 +1024,7 @@ export class Engine {
         }
 
         if (this.#considerBlockout(!ignoreBlockout || isHold)) {
-          // lose stock or game over
+          this.#recordBlockout();
         } else {
           if (this.#is20G()) {
             this.#slamToFloor();
@@ -1066,6 +1083,7 @@ export class Engine {
     }
     if (this.holdLocked || !this.misc.allowed.hold) return false;
     this.holdLocked = !this.misc.infiniteHold;
+    const { held } = this;
     if (this.held) {
       const save = this.held;
       this.held = this.falling.symbol;
@@ -1076,13 +1094,33 @@ export class Engine {
     }
 
     this.holdLocked = !this.misc.infiniteHold;
+    // TETR.IO ends the game before it counts a hold that tops out
+    if (this.#blockout) this.#blockout.hold = held;
+    else this.replayStats.holds++;
+    if (!this.#locking) this.#reportTopout("topout");
 
     return true;
   }
 
+  #recordBlockout() {
+    this.#blockout = {
+      flags: this.state,
+      irs: this.falling.irs,
+      hold: this.held,
+      applied: this.#applied
+    };
+  }
+
+  #reportTopout(reason: Topout["reason"]) {
+    if (!this.#blockout) return;
+    const topout = { reason, ...this.#blockout };
+    this.#blockout = null;
+    this.events.emit("falling.topout", topout);
+  }
+
   #slamToFloor() {
     while (this.#__internal_fall(1)) {
-      /* empty */
+      if (this.input.keys.softDrop) this.replayStats.score++;
     }
   }
 
@@ -1239,6 +1277,11 @@ export class Engine {
       }
     };
 
+    this.replayStats.inputs = 0;
+    this.replayStats.combopower = 0;
+    this.replayStats.btbpower = 0;
+    this.replayStats.finesse = createReplayStats().finesse;
+
     this.time.frameOffset = this.frame;
 
     this.nextPiece();
@@ -1374,7 +1417,7 @@ export class Engine {
 
   /** */
   hardDrop() {
-    while (this.#__internal_fall(1));
+    while (this.#__internal_fall(1)) this.replayStats.score += 2;
 
     return this.#lock(true);
   }
@@ -1471,6 +1514,24 @@ export class Engine {
             )
           ]
         : [];
+
+    trackLock(this.replayStats, {
+      piece: this.falling.symbol,
+      x:
+        this.falling.x +
+        (tetrominoes[this.falling.symbol.toLowerCase()]?.matrix.dx ?? 0),
+      rotation: this.falling.rotation,
+      keys: this.falling.keys,
+      softDropped: !!(this.state & constants.flags.ACTION_SOFTDROP),
+      lines,
+      spin: this.lastSpin ?? "none",
+      allClear: pc && !!this.pc,
+      combo: this.gameOptions.comboTable === "none" ? 0 : this.stats.combo + 1,
+      btb: this.stats.b2b + 1,
+      sendsB2B,
+      chaining: this.b2b.chaining,
+      attack: gEvents[0] ?? 0
+    });
 
     let surged = 0;
 
@@ -1638,6 +1699,12 @@ export class Engine {
       this.spike.count += sent;
       this.spike.timer = 60;
     }
+    trackSent(this.replayStats, {
+      sent: res.garbage,
+      surge: surged,
+      spike: this.spike.count,
+      multiplier: this.dynamic.garbageMultiplier.get()
+    });
 
     this.resCache.pieces++;
     this.resCache.garbage.sent.push(...res.garbage);
@@ -1662,6 +1729,9 @@ export class Engine {
     }
 
     this.events.emit("falling.lock", deepCopy(res));
+    this.#reportTopout(
+      res.garbageAdded && res.garbageAdded.length ? "garbagesmash" : "topout"
+    );
 
     return res;
   }
@@ -1671,9 +1741,26 @@ export class Engine {
     else throw new Error("invalid key: " + key);
   }
 
+  #countsAsInput(key: Game.Key) {
+    switch (key) {
+      case "undo":
+      case "redo":
+      case "retry":
+        return false;
+      case "rotate180":
+        return this.misc.allowed.spin180;
+      case "hardDrop":
+        return this.misc.allowed.hardDrop && this.falling.safeLock === 0;
+      default:
+        return true;
+    }
+  }
+
   #keydown({ data: event }: Game.Replay.Frames.Keypress) {
     this.#processSubframe(event.subframe);
+    this.#applied++;
     this.resCache.keys.push(event.key);
+    if (this.#countsAsInput(event.key)) this.replayStats.inputs++;
     // TODO: inversion? probably just a qp thing
     // if (this.misc.inverted)
     //   switch (e.key) {
@@ -1775,6 +1862,7 @@ export class Engine {
 
   #keyup({ data: event }: Game.Replay.Frames.Keypress) {
     this.#processSubframe(event.subframe);
+    this.#applied++;
     // TODO: inversion?
     // if (this.misc.inverted)
     //   switch (e.key) {
@@ -1934,7 +2022,10 @@ export class Engine {
   #tickSpike() {
     if (this.spike.timer > 0) {
       this.spike.timer--;
-      if (this.spike.timer === 0) this.spike.count = 0;
+      if (this.spike.timer === 0) {
+        this.spike.count = 0;
+        this.replayStats.spikeNoMult = 0;
+      }
     }
   }
 
@@ -1949,6 +2040,7 @@ export class Engine {
           this.#keyup(frame);
           break;
         case "ige":
+          this.#applied++;
           if (frame.data.type === "interaction") {
             if (frame.data.data.type === "garbage") {
               const original = frame.data.data.amt;
@@ -1979,6 +2071,14 @@ export class Engine {
             }
           } else if (frame.data.type === "interaction_confirm") {
             if (frame.data.data.type === "garbage") {
+              const { iid, gameid } = frame.data.data;
+              const confirmed = this.garbageQueue.queue.find(
+                (g) => g.cid === iid && g.gameid === gameid
+              );
+              if (confirmed) {
+                this.replayStats.garbage.received += confirmed.amount;
+                this.replayStats.attacker = gameid;
+              }
               this.garbageQueue.confirm(
                 frame.data.data.iid,
                 frame.data.data.gameid,
@@ -2007,6 +2107,7 @@ export class Engine {
 
   tick(frames: Game.Replay.Frame[]) {
     this.subframe = 0;
+    this.#applied = 0;
 
     if (frames.length > 0) this.#run(frames);
 

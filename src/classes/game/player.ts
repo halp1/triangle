@@ -1,5 +1,10 @@
 import { Game } from ".";
-import { captureLiveEngine, restoreLiveEngine } from "./utils";
+import {
+  captureLiveEngine,
+  getEndData,
+  restoreLiveEngine,
+  strategies
+} from "./utils";
 
 import type { Engine } from "../../engine";
 import type { Game as GameTypes } from "../../types";
@@ -7,7 +12,7 @@ import type { Events } from "../../types";
 import type { Hook } from "../../utils";
 import type { Client } from "../client";
 
-import type { PlayerSnapshot } from "./types";
+import type { PlayerSnapshot, PlayerTracking } from "./types";
 
 export enum SpectatingState {
   Inactive,
@@ -36,6 +41,13 @@ export class Player {
   #resolvers: [() => void, (error: string) => void][] = [];
   #frameWaiters = new Set<{ frame: number; resolve: () => void }>();
   #ended = false;
+  #options: GameTypes.ReadyOptions;
+  #tracking: PlayerTracking = {
+    synced: false,
+    provisioned: 0,
+    kills: 0,
+    strategy: strategies.even
+  };
 
   #strategy: SpectatingStrategy;
 
@@ -48,6 +60,7 @@ export class Player {
     this.name = data.options.username;
     this.gameid = data.gameid;
     this.userid = data.userid;
+    this.#options = data.options;
     this.engine = Game.createEngine(data.options, data.gameid, rawPlayers);
 
     this.#client = client;
@@ -60,6 +73,7 @@ export class Player {
       this.#resolvers.forEach(([r]) => r());
       this.#resolvers = [];
       this.state = SpectatingState.Active;
+      this.#tracking.synced = data !== "wait";
 
       if (data === "early") {
         // todo: what to do here?
@@ -69,16 +83,19 @@ export class Player {
         this.engine.fromSnapshot(
           Game.snapshotFromState(data.frame, this.engine.initializer, data.game)
         );
+        this.#tracking.kills = data.game.stats.kills;
+        this.#tracking.strategy = data.game.diyusi;
         this.#resolveFrameWaiters();
       }
     });
 
-    this.#hook.on("game.replay", ({ gameid, frames }) => {
+    this.#hook.on("game.replay", ({ gameid, frames, provisioned }) => {
       if (this.state !== SpectatingState.Active) return;
       if (gameid !== this.gameid) return;
       if (this.engine.toppedOut) return;
 
       this.#queue.push(...frames);
+      this.#tracking.provisioned = provisioned;
     });
 
     this.#hook.on("game.replay.end", ({ gameid }) => {
@@ -187,7 +204,8 @@ export class Player {
       engine: captureLiveEngine(this.engine),
       state: this.state,
       queue: this.#queue,
-      ended: this.#ended
+      ended: this.#ended,
+      tracking: this.#tracking
     });
   }
 
@@ -198,6 +216,41 @@ export class Player {
     this.state = state.state;
     this.#queue = state.queue;
     this.#ended = state.ended;
+    if (state.tracking) this.#tracking = state.tracking;
+  }
+
+  /**
+   * @internal
+   * An `end` frame for the player's last known state, or null if they are not being spectated.
+   */
+  endFrame(reason: GameTypes.GameOverReason): GameTypes.Replay.EndFrame | null {
+    const { synced, provisioned, kills, strategy } = this.#tracking;
+    if (this.state !== SpectatingState.Active || !synced) return null;
+
+    while (this.engine.frame < provisioned && !this.engine.toppedOut)
+      this.#tickOnce();
+    return {
+      frame: this.engine.frame,
+      type: "end",
+      data: getEndData(this.engine.snapshot(), this.#options, {
+        gameid: this.gameid,
+        reason,
+        kills,
+        strategy
+      })
+    };
+  }
+
+  #track(frame: GameTypes.Replay.Frame) {
+    if (frame.type === "strategy") this.#tracking.strategy = frame.data;
+    else if (frame.type === "manual_target")
+      this.#tracking.strategy = strategies.manual;
+    else if (
+      frame.type === "ige" &&
+      frame.data.type === "kev" &&
+      frame.data.data.killer.gameid === this.gameid
+    )
+      this.#tracking.kills++;
   }
 
   #tickOnce() {
@@ -208,6 +261,7 @@ export class Player {
     ) {
       frames.push(this.#queue.shift()!);
     }
+    frames.forEach((frame) => this.#track(frame));
     this.engine.tick(frames);
     this.#resolveFrameWaiters();
   }

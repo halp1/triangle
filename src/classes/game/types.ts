@@ -37,6 +37,21 @@ export interface SelfSnapshot {
       }
     | { phase: "playing"; elapsed: number };
   lastIGEFlushAgo: number;
+  /** Missing from snapshots made by older versions */
+  kills?: number;
+  /** Missing from snapshots made by older versions */
+  end?: Game.Replay.EndFrame | null;
+}
+
+/** What a spectated player's `end` frame needs beyond their engine */
+export interface PlayerTracking {
+  /** Whether the engine matches the player's real state */
+  synced: boolean;
+  /** The last frame the server has relayed everything for */
+  provisioned: number;
+  kills: number;
+  /** TETR.IO's id for the player's targeting strategy */
+  strategy: number;
 }
 
 export interface PlayerSnapshot {
@@ -44,6 +59,8 @@ export interface PlayerSnapshot {
   state: SpectatingState;
   queue: Game.Replay.Frame[];
   ended: boolean;
+  /** Missing from snapshots made by older versions */
+  tracking?: PlayerTracking;
 }
 
 export interface GameSnapshot {

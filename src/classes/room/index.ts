@@ -208,13 +208,20 @@ export class Room {
       this.replay?.die({ gameid, data, game: this.#client.game });
       if (!this.#client.game || this.#client.game.self?.gameid !== gameid)
         return;
+      this.#client.game.self?.end(data.gameoverreason);
       this.#client.game.self?.destroy();
       this.#client.emit("client.game.over", { reason: "finish", data });
     });
 
-    this.#hook.on("game.advance", () => {
+    const finalReason = (scoreboard: { id: string; alive: boolean }[]) =>
+      scoreboard.find(({ id }) => id === this.#client.user.id)?.alive
+        ? "winner"
+        : "topout";
+
+    this.#hook.on("game.advance", (data) => {
       this.replay?.endRound({ game: this.#client.game });
       if (this.#client.game) {
+        this.#client.game.self?.end(finalReason(data.scoreboard));
         this.#client.game = this.#client.game.destroy();
         this.#client.emit("client.game.over", { reason: "end" });
       }
@@ -241,6 +248,7 @@ export class Room {
       this.#client.emit("client.game.abort");
 
       if (!this.#client.game) return;
+      this.#client.game.self?.end("dropnow");
       this.#client.game = this.#client.game.destroy();
       this.#client.emit("client.game.over", { reason: "abort" });
     });
@@ -286,6 +294,7 @@ export class Room {
       }
 
       if (!this.#client.game) return;
+      this.#client.game.self?.end(finalReason(data.scoreboard));
       this.#client.game = this.#client.game.destroy();
       this.#client.emit("client.game.over", { reason: "end" });
     });

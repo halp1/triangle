@@ -979,6 +979,7 @@ export namespace Game {
     }
 
     export type Frame = Frames.all & { frame: number };
+    export type EndFrame = Frames.End & { frame: number };
   }
 
   export type Mino = EngineMino;
