@@ -87,8 +87,8 @@ interface Spool {
   location: string;
 }
 
-/** Max time (ms) to pick a spool. Shorter than TETR.IO's 10s to fit in the ribbon resume timeout. */
-const SPOOL_TIMEOUT = 4000;
+/** Max time (ms) to pick a spool */
+const SPOOL_TIMEOUT = 10_000;
 /** Time (ms) to wait for more spools after each response */
 const SPOOL_SETTLE_TIME = 1500;
 /** Stop waiting once this many spools without high load have responded */
@@ -224,6 +224,7 @@ export const server = (get: Get, _: Post, options: APIDefaults) => {
           token: string;
           spools: Spool[];
         } | null;
+        fallback_available?: boolean;
       }>({
         uri: "server/ribbon"
       });
@@ -233,17 +234,20 @@ export const server = (get: Get, _: Post, options: APIDefaults) => {
       }
 
       const endpoint = res.endpoint.replace("/ribbon/", "");
-      const root = { host: "tetr.io", endpoint, token: "" };
+      const fallback = res.fallback_available ?? false;
+      const root = { host: "tetr.io", endpoint, token: "", fallback };
       if (!useSpools || !res.spools?.spools.length) return root;
 
       const spool = await findSpool(res.spools.spools);
       if (!spool) {
+        if (res.fallback_available === false)
+          throw new Error("All spools are offline");
         console.log(
           `${chalk.yellow("[Triangle.js]")}: All spools are offline. Falling back to root TETR.IO host.`
         );
         return root;
       }
-      return { host: spool.host, endpoint, token: res.spools.token };
+      return { host: spool.host, endpoint, token: res.spools.token, fallback };
     }
   };
 };

@@ -18,7 +18,14 @@ export interface Spool {
   host: string;
   endpoint: string;
   token: string;
+  /** Whether the server can be reached without a spool */
+  fallback: boolean;
   signature: APITypes.Server.Signature;
+}
+
+interface Recovery {
+  respool: NodeJS.Timeout;
+  fallback: NodeJS.Timeout;
 }
 
 interface Codec {
@@ -75,6 +82,11 @@ export class Ribbon {
 
   static SLOW_CODEC_THRESHOLD = 100;
 
+  /** Time (ms) a dropped connection has to recover before another spool is picked, and between failed picks */
+  static #respoolDelay = 2000;
+  /** Time (ms) a dropped connection has to recover before spools are bypassed */
+  static #fallbackDelay = 7000;
+
   static #validateIncomingMessage: null | typeof validateIncomingMessage = null;
 
   #socket: WebSocket | null = null;
@@ -127,6 +139,9 @@ export class Ribbon {
   #reconnectCount = 0;
   #reconnectPenalty = 0;
   #reconnectTimeout: null | NodeJS.Timeout = null;
+  #tokenRefreshInterval: NodeJS.Timeout | undefined;
+  /** Set from when a spooled connection drops until its session is restored */
+  #recovery: Recovery | null = null;
 
   #options: {
     logging: LoggingLevel;
@@ -237,8 +252,8 @@ export class Ribbon {
   open() {
     if (this.#resuming) return;
     this.#suspended = false;
-    this.#pinger.interval ??= setInterval(() => this.#ping(), 2500);
-    void this.#connect();
+    this.#startTimers();
+    void this.#start();
   }
 
   static async create({
@@ -292,9 +307,10 @@ export class Ribbon {
       userAgent,
       transport,
       spool: {
-        host: "",
+        host: connection.host,
         endpoint: "",
         token: "",
+        fallback: false,
         signature: signature
       },
       api,
@@ -355,114 +371,198 @@ export class Ribbon {
     }
   }
 
-  async #connect() {
+  /** Picks a spool for the first connection */
+  async #start() {
     const attempt = ++this.#connectionAttempt;
+    const stale = () =>
+      this.#suspended || this.#dead || attempt !== this.#connectionAttempt;
     try {
-      if (typeof WebSocket === "undefined" || !WebSocket) {
-        throw new Error(
-          `Native WebSocket not found. See ${docLink("native-websocket-not-found")} for more information.`
-        );
-      }
-
-      const spool = await this.#api.server.spool(this.#options.spooling);
-      if (this.#suspended || attempt !== this.#connectionAttempt) return;
+      const { host, endpoint, token, fallback } = await this.#api.server.spool(
+        this.#options.spooling
+      );
+      if (stale()) return;
 
       this.#spool = {
-        host: spool.host,
-        endpoint:
-          this.#spool.endpoint !== "" ? this.#spool.endpoint : spool.endpoint,
-        token: spool.token,
-        signature: this.#spool.signature
+        ...this.#spool,
+        host,
+        endpoint: this.#spool.endpoint || endpoint,
+        token,
+        fallback
+      };
+      this.#connect();
+    } catch (e: any) {
+      // the ping timeout connects directly during slow picks, which may have worked
+      if (stale() || this.#session.tokenID) return;
+      this.emit("client.fail", e instanceof Error ? e : new Error(e));
+    }
+  }
+
+  #connect() {
+    if (typeof WebSocket === "undefined" || !WebSocket) {
+      this.emit(
+        "client.fail",
+        new Error(
+          `Native WebSocket not found. See ${docLink("native-websocket-not-found")} for more information.`
+        )
+      );
+      return;
+    }
+
+    if (this.#reconnectTimeout) clearTimeout(this.#reconnectTimeout);
+    this.#reconnectTimeout = null;
+
+    this.log(`Connecting to <${this.#spool.host}/${this.#spool.endpoint}>`);
+
+    if (this.#socket) {
+      this.#socket.onopen =
+        this.#socket.onmessage =
+        this.#socket.onerror =
+        this.#socket.onclose =
+          null;
+      this.#socket.close();
+      this.#socket = null;
+    }
+
+    this.#flags |= Ribbon.FLAGS.CONNECTING;
+
+    try {
+      const socket = this.#spool.token
+        ? new WebSocket(this.#uri, this.#spool.token)
+        : new WebSocket(this.#uri);
+      this.#socket = socket;
+
+      socket.binaryType = "arraybuffer";
+
+      socket.onopen = () => {
+        this.#onOpen();
       };
 
-      this.log(`Connecting to <${this.#spool.host}/${this.#spool.endpoint}>`);
+      socket.onerror = (error) => {
+        this.#onError(
+          error instanceof Error
+            ? error
+            : typeof ErrorEvent !== "undefined" && error instanceof ErrorEvent // this is a bun thing
+              ? error.error
+              : new Error((error as any).error ?? JSON.stringify(error))
+        );
+      };
 
-      if (this.#socket) {
-        this.#socket.onopen =
-          this.#socket.onmessage =
-          this.#socket.onerror =
-          this.#socket.onclose =
-            null;
-        this.#socket.close();
-        this.#socket = null;
-      }
+      socket.onclose = (event) => {
+        this.#onClose(event.code);
+      };
 
-      this.#flags |= Ribbon.FLAGS.CONNECTING;
-
-      try {
-        const socket = this.#spool.token
-          ? new WebSocket(this.#uri, this.#spool.token)
-          : new WebSocket(this.#uri);
-        this.#socket = socket;
-
-        socket.binaryType = "arraybuffer";
-
-        socket.onopen = () => {
-          this.#onOpen();
-        };
-
-        socket.onerror = (error) => {
-          this.#onError(
-            error instanceof Error
-              ? error
-              : typeof ErrorEvent !== "undefined" && error instanceof ErrorEvent // this is a bun thing
-                ? error.error
-                : new Error((error as any).error ?? JSON.stringify(error))
-          );
-        };
-
-        socket.onclose = (event) => {
-          this.#onClose(event.code);
-        };
-
-        socket.onmessage = (event) => {
-          const data = event.data;
-          if (typeof data === "string") {
-            this.#onMessage(Buffer.from(data, "utf-8"));
-          } else if (data instanceof ArrayBuffer) {
-            this.#onMessage(Buffer.from(data));
-          }
-        };
-      } catch (error) {
-        if (
-          error instanceof AggregateError &&
-          Array.isArray((error as any).errors)
-        ) {
-          this.log("Aggregated Connect Errors:", {
-            force: true,
-            level: "error"
-          });
-          (error as any).errors.forEach((err: any, idx: number) => {
-            this.log(
-              `  [${idx + 1}] ${err?.stack || err?.message || err?.toString?.() || err}`,
-              {
-                force: true,
-                level: "error"
-              }
-            );
-          });
-        } else {
+      socket.onmessage = (event) => {
+        const data = event.data;
+        if (typeof data === "string") {
+          this.#onMessage(Buffer.from(data, "utf-8"));
+        } else if (data instanceof ArrayBuffer) {
+          this.#onMessage(Buffer.from(data));
+        }
+      };
+    } catch (error) {
+      if (
+        error instanceof AggregateError &&
+        Array.isArray((error as any).errors)
+      ) {
+        this.log("Aggregated Connect Errors:", {
+          force: true,
+          level: "error"
+        });
+        (error as any).errors.forEach((err: any, idx: number) => {
           this.log(
-            "Connect error: " +
-              (error instanceof Error ? error.toString() : String(error)),
+            `  [${idx + 1}] ${err?.stack || err?.message || err?.toString?.() || err}`,
             {
               force: true,
               level: "error"
             }
           );
-        }
+        });
+      } else {
+        this.log(
+          "Connect error: " +
+            (error instanceof Error ? error.toString() : String(error)),
+          {
+            force: true,
+            level: "error"
+          }
+        );
+      }
 
-        this.#reconnect();
-      }
-    } catch (e: any) {
-      if (!this.#suspended && attempt === this.#connectionAttempt) {
-        this.emit("client.fail", e instanceof Error ? e : new Error(e));
-      }
+      this.#reconnect();
     }
   }
 
-  async #switch(target: string) {
-    this.#spool.endpoint = target;
+  #startRecovery() {
+    if (this.#recovery || !this.#spool.token) return;
+    const recovery: Recovery = {
+      respool: setTimeout(() => this.#respool(recovery), Ribbon.#respoolDelay),
+      fallback: setTimeout(() => {
+        if (!this.#spool.fallback) return;
+        this.#spool.host = this.#connection.host;
+        this.#spool.token = "";
+        this.#switch();
+      }, Ribbon.#fallbackDelay)
+    };
+    this.#recovery = recovery;
+  }
+
+  #endRecovery() {
+    if (!this.#recovery) return;
+    clearTimeout(this.#recovery.respool);
+    clearTimeout(this.#recovery.fallback);
+    this.#recovery = null;
+  }
+
+  async #respool(recovery: Recovery) {
+    try {
+      const { host, token, fallback } = await this.#api.server.spool(true);
+      if (this.#recovery !== recovery) return;
+      this.#spool = { ...this.#spool, host, token, fallback };
+      this.#switch();
+    } catch {
+      if (this.#recovery !== recovery) return;
+      recovery.respool = setTimeout(
+        () => this.#respool(recovery),
+        Ribbon.#respoolDelay
+      );
+    }
+  }
+
+  /** Spool tokens expire, so a fresh one is kept ready for the next reconnect. */
+  async #refreshSpoolToken() {
+    const settled = () =>
+      this.#connected && !this.#connecting && this.#spool.token;
+    if (!settled()) return;
+    try {
+      const { token, fallback } = await this.#api.server.spool(true);
+      if (!settled() || !token) return;
+      this.#spool.token = token;
+      this.#spool.fallback = fallback;
+    } catch {
+      /* the current token is kept until the next refresh */
+    }
+  }
+
+  #startTimers() {
+    this.#pinger.interval ??= setInterval(() => this.#ping(), 2500);
+    this.#tokenRefreshInterval ??= setInterval(
+      () => this.#refreshSpoolToken(),
+      250_000 + 100_000 * Math.random()
+    );
+  }
+
+  #stopTimers() {
+    clearInterval(this.#pinger.interval);
+    this.#pinger.interval = undefined;
+    clearInterval(this.#tokenRefreshInterval);
+    this.#tokenRefreshInterval = undefined;
+    if (this.#reconnectTimeout) clearTimeout(this.#reconnectTimeout);
+    this.#reconnectTimeout = null;
+    this.#endRecovery();
+  }
+
+  async #switch(endpoint = this.#spool.endpoint) {
+    this.#spool.endpoint = endpoint;
     this.#flags |= Ribbon.FLAGS.CONNECTING;
 
     await new Promise((resolve) => setTimeout(resolve, 5));
@@ -484,6 +584,8 @@ export class Ribbon {
       );
     }
 
+    this.#startRecovery();
+
     const wait = this.#reconnectPenalty + 5 + 100 * this.#reconnectCount;
 
     this.#reconnectTimeout = setTimeout(
@@ -496,7 +598,6 @@ export class Ribbon {
   }
 
   #__internal_reconnect() {
-    this.#reconnectTimeout = null;
     if (!this.#dead && !this.#suspended) {
       this.#connect();
     }
@@ -729,6 +830,7 @@ export class Ribbon {
         const { ribbonid, tokenid } = message.data;
 
         this.#flags &= ~Ribbon.FLAGS.CONNECTING;
+        this.#endRecovery();
 
         this.#session.ribbonID = ribbonid;
 
@@ -872,12 +974,7 @@ export class Ribbon {
     }
 
     this.#flags |= Ribbon.FLAGS.DEAD;
-    clearInterval(this.#pinger.interval);
-    this.#pinger.interval = undefined;
-    if (this.#reconnectTimeout !== null) {
-      clearTimeout(this.#reconnectTimeout);
-      this.#reconnectTimeout = null;
-    }
+    this.#stopTimers();
   }
 
   #closeAsync(reason: string = this.lastDisconnectReason) {
@@ -1045,10 +1142,7 @@ export class Ribbon {
   #suspend() {
     this.#suspended = true;
     this.#connectionAttempt++;
-    clearInterval(this.#pinger.interval);
-    this.#pinger.interval = undefined;
-    if (this.#reconnectTimeout) clearTimeout(this.#reconnectTimeout);
-    this.#reconnectTimeout = null;
+    this.#stopTimers();
     const socket = this.#socket;
     this.#socket = null;
     if (!socket) return;
@@ -1061,7 +1155,7 @@ export class Ribbon {
    * @param timeoutMs How long to wait for the server to accept the session
    * @throws {Error} if the ribbon is not suspended, or the session cannot be resumed in time
    */
-  async resume(timeoutMs = 5_000) {
+  async resume(timeoutMs = 20_000) {
     if (!this.#suspended || this.#resuming)
       throw new Error("Ribbon is not suspended");
     if (!this.#session.tokenID) throw new Error("Missing Ribbon session");
@@ -1092,11 +1186,11 @@ export class Ribbon {
         this.emitter.on("session", resumed);
         this.emitter.on("client.dead", failed);
         this.emitter.on("client.fail", failed);
-        void this.#connect();
+        this.#startTimers();
+        this.#connect();
       });
       if (this.#suspended || !this.#connected)
         throw new Error("Ribbon disconnected during resume");
-      this.#pinger.interval = setInterval(() => this.#ping(), 2500);
     } catch (error) {
       this.#suspend();
       throw error;

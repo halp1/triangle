@@ -217,6 +217,7 @@ export class Client {
         });
         ribbon.emitter.once("client.fail", (e) => {
           clearTimeout(t);
+          ribbon.destroy();
           reject(
             "Failed to connect: " +
               (e.stack ?? e.message)?.replace("Error: ", "")
@@ -305,7 +306,7 @@ export class Client {
    * @param timeoutMs How long to wait for the server to accept the session
    * @throws {Error} if the ribbon is not suspended, or the session cannot be resumed in time
    */
-  async resume(timeoutMs = 5_000) {
+  async resume(timeoutMs = 20_000) {
     await this.ribbon.resume(timeoutMs);
     this.game?.resume();
   }
