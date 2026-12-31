@@ -630,8 +630,9 @@ export class Game {
           cleared: state.stats.garbage.cleared,
           receive: state.stats.garbage.received
         },
-        b2b: state.stats.btb,
-        combo: state.stats.combo,
+        // TETR.IO counts these from 0, the engine from -1
+        b2b: state.stats.btb - 1,
+        combo: state.stats.combo - 1,
         lines: state.stats.lines,
         pieces: state.stats.piecesplaced
       },
