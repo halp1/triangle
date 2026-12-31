@@ -4,9 +4,8 @@ export namespace Utils {
       ? never
       : {
           [K in keyof T]-?: T[K] extends object
-            ? // @ts-expect-error
-              `${K}.${DeepKeysInner<T[K]>}`
-            : K;
+            ? `${K & string}.${DeepKeysInner<T[K]>}`
+            : K & string;
         }[keyof T]
     : "";
 
@@ -14,7 +13,6 @@ export namespace Utils {
     ? never
     : T;
 
-  // @ts-expect-error
   export type DeepKeys<T> = RemoveDotOptions<DeepKeysInner<T>>;
 
   export type DeepKey<T, K extends string> = K extends keyof T
